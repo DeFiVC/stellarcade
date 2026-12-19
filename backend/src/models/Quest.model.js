@@ -70,11 +70,28 @@ const QuestModel = {
    */
   async recordProgress(userId, questSlug, delta = 1, trx) {
     const database = trx || db;
+    // Reject invalid deltas before any write so progress/claimed/streak stay unchanged.
+    if (
+      typeof delta !== 'number' ||
+      !Number.isSafeInteger(delta) ||
+      delta <= 0
+    ) {
+      logger.warn(
+        'QuestModel.recordProgress: rejecting invalid delta ' + JSON.stringify(delta) + ' for quest "' + questSlug + '"'
+      );
+      return null;
+    }
     try {
       const quest = await database('quests').where({ quest_id: questSlug }).first();
       if (!quest) return null;
-
       const target = quest.target;
+      if (typeof target !== 'number' || !Number.isSafeInteger(target) || target <= 0) {
+        logger.warn(
+          'QuestModel.recordProgress: quest "' + questSlug + '" has invalid target ' + JSON.stringify(target)
+        );
+        return null;
+      }
+
       const initial = Math.min(delta, target);
 
       /*

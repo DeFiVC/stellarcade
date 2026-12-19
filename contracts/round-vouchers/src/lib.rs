@@ -31,6 +31,8 @@ pub enum Error {
     VoucherNotFound = 7,
     AlreadyRedeemed = 8,
     RedemptionNotOpen = 9,
+    VoucherAlreadyExists = 10,
+    CounterOverflow = 11,
 }
 
 #[contract]
@@ -82,10 +84,17 @@ impl RoundVouchers {
         if round.paused {
             return Err(Error::RoundPaused);
         }
+        if storage::get_voucher(&env, voucher_id).is_some() {
+            return Err(Error::VoucherAlreadyExists);
+        }
         if round.max_vouchers > 0 && round.total_issued >= round.max_vouchers {
             return Err(Error::SupplyExhausted);
         }
-        round.total_issued = round.total_issued.saturating_add(1);
+        let next_total = round
+            .total_issued
+            .checked_add(1)
+            .ok_or(Error::CounterOverflow)?;
+        round.total_issued = next_total;
         storage::set_round(&env, round_id, &round);
         storage::set_voucher(
             &env,
@@ -112,7 +121,10 @@ impl RoundVouchers {
             return Err(Error::RedemptionNotOpen);
         }
         voucher.redeemed = true;
-        round.total_redeemed = round.total_redeemed.saturating_add(1);
+        round.total_redeemed = round
+            .total_redeemed
+            .checked_add(1)
+            .ok_or(Error::CounterOverflow)?;
         storage::set_voucher(&env, voucher_id, &voucher);
         storage::set_round(&env, voucher.round_id, &round);
         Ok(())

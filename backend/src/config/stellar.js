@@ -15,24 +15,37 @@ if (!isLikelyUrl(horizonUrl)) {
 /**
  * Resolve the network passphrase from env or derive from known network name.
  */
+const NETWORK_ALIASES = {
+  testnet: 'testnet',
+  test: 'testnet',
+  public: 'public',
+  mainnet: 'public',
+  main: 'public',
+  futurenet: 'futurenet',
+  future: 'futurenet',
+  sandbox: 'sandbox',
+  standalone: 'standalone',
+};
+const PASSPHRASE_BY_CANONICAL = {
+  testnet: StellarSdk.Networks.TESTNET,
+  public: StellarSdk.Networks.PUBLIC,
+  futurenet: StellarSdk.Networks.FUTURENET,
+  sandbox: StellarSdk.Networks.SANDBOX,
+  standalone: StellarSdk.Networks.STANDALONE,
+};
+
 const resolvePassphrase = () => {
   if (process.env.NETWORK_PASSPHRASE) {
     return process.env.NETWORK_PASSPHRASE;
   }
-  const passphraseMap = {
-    testnet: StellarSdk.Networks.TESTNET,
-    public: StellarSdk.Networks.PUBLIC,
-    mainnet: StellarSdk.Networks.PUBLIC,
-    futurenet: StellarSdk.Networks.FUTURENET,
-    sandbox: StellarSdk.Networks.SANDBOX,
-    standalone: StellarSdk.Networks.STANDALONE,
-  };
-  const resolved = passphraseMap[network.toLowerCase()];
-  if (!resolved) {
-    logger.warn(`Unknown STELLAR_NETWORK "${network}", defaulting to TESTNET passphrase`);
-    return StellarSdk.Networks.TESTNET;
+  const canonical = NETWORK_ALIASES[String(network).toLowerCase()];
+  if (!canonical) {
+    throw new Error(
+      'Invalid startup configuration: STELLAR_NETWORK "' + network + '" is not a supported network name. ' +
+        'Supported: ' + Object.keys(NETWORK_ALIASES).join(', ') + ' (or set NETWORK_PASSPHRASE explicitly).'
+    );
   }
-  return resolved;
+  return PASSPHRASE_BY_CANONICAL[canonical];
 };
 
 const passphrase = resolvePassphrase();
@@ -51,6 +64,12 @@ const server = new StellarSdk.Horizon.Server(horizonUrl, {
 });
 
 const sorobanRpcUrl = process.env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org';
+if (!isLikelyUrl(sorobanRpcUrl)) {
+  throw new Error('Invalid startup configuration: SOROBAN_RPC_URL must be a valid http(s) URL');
+}
+if (!isLikelyUrl(sorobanRpcUrl)) {
+  throw new Error('Invalid startup configuration: SOROBAN_RPC_URL must be a valid http(s) URL');
+}
 const rpc = new StellarSdk.rpc.Server(sorobanRpcUrl, {
   allowHttp: process.env.NODE_ENV !== 'production',
   timeout: requestTimeout,

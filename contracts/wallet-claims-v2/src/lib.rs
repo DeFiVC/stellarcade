@@ -28,6 +28,7 @@ pub enum Error {
     NotAuthorized = 3,
     ClaimNotFound = 4,
     AlreadySettled = 5,
+    ClaimAlreadyExists = 6,
 }
 
 #[contract]
@@ -74,6 +75,19 @@ impl WalletClaimsV2 {
         available_after: u64,
     ) -> Result<(), Error> {
         require_admin(&env, &admin)?;
+        // Immutable claim identity: never overwrite an existing Claim(claim_id).
+        if let Some(existing) = storage::get_claim(&env, claim_id) {
+            let is_exact_retry = existing.wallet == wallet
+                && existing.amount == amount
+                && existing.available_after == available_after
+                && !existing.settled;
+            if is_exact_retry {
+                // Exact retry of a pending claim is a no-op.
+                return Ok(());
+            }
+            // Settled claims cannot be reset; conflicting reuse is rejected.
+            return Err(Error::ClaimAlreadyExists);
+        }
         storage::set_claim(
             &env,
             &WalletClaimRecord {
