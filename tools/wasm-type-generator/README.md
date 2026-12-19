@@ -28,6 +28,10 @@ npx tsx src/index.ts \
   --out ./generated/coin-flip-types.ts
 ```
 
+## Invalid input
+
+Names and doc comments in the contract spec must be valid UTF-8. Malformed or overlong byte sequences fail with a parse error and no output is written.
+
 ## Testing
 
 Run unit tests with Vitest:
