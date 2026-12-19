@@ -11,6 +11,7 @@ This daemon periodically pings a Soroban RPC endpoint (`getHealth` and `getLates
 - **Node unhealthy** -- RPC returns non-OK status or connection fails
 - **Ledger stalled** -- Ledger sequence does not advance for more than 30 seconds
 - **Latency spikes** -- Response time exceeds 1000ms
+- **Invalid ledger sequence** -- `sequence` must be a nonnegative safe integer (a number or a string of digits). A missing or invalid value makes the report unhealthy with `errorCode: 'INVALID_LEDGER_SEQUENCE'`
 
 ## Installation
 

@@ -12,6 +12,8 @@ export interface HealthReport {
   latencySpike: boolean;
   stalled: boolean;
   error: string | null;
+  /** Set when the report is unhealthy because the ledger result was unusable. */
+  errorCode?: 'INVALID_LEDGER_SEQUENCE';
 }
 
 interface JsonRpcResponse {
@@ -25,6 +27,18 @@ const STALL_THRESHOLD_MS = 30_000;
 const LATENCY_SPIKE_MS = 1_000;
 const MAX_HISTORY = 100;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+
+/**
+ * A ledger sequence must be a nonnegative safe integer, given either as a
+ * number or as a string of decimal digits. Anything else is `null`.
+ */
+function parseLedgerSequence(value: unknown): number | null {
+  const parsed =
+    typeof value === 'number' ? value
+    : typeof value === 'string' && /^\d+$/.test(value) ? Number(value)
+    : NaN;
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
 
 export class HealthChecker {
   private rpcUrl: string;
@@ -161,6 +175,7 @@ export class HealthChecker {
     let latencySpike = false;
     let stalled = false;
     let error: string | null = null;
+    let errorCode: HealthReport['errorCode'];
 
     try {
       const healthResult = await this.rpcPost('getHealth');
@@ -183,11 +198,11 @@ export class HealthChecker {
         this.alerter.recordLatencySpike(latencyMs);
       }
 
-      const sequence = ledgerResult.sequence;
-      if (typeof sequence === 'number' && Number.isFinite(sequence)) {
-        ledgerSequence = sequence;
-      } else if (typeof sequence === 'string' && sequence.trim() !== '' && Number.isFinite(Number(sequence))) {
-        ledgerSequence = Number(sequence);
+      ledgerSequence = parseLedgerSequence(ledgerResult.sequence);
+      if (ledgerSequence === null) {
+        healthy = false;
+        errorCode = 'INVALID_LEDGER_SEQUENCE';
+        error ??= 'Ledger check failed: missing or invalid ledger sequence';
       }
 
       if (ledgerSequence !== null) {
@@ -226,6 +241,7 @@ export class HealthChecker {
       latencySpike,
       stalled,
       error,
+      errorCode,
     };
   }
 

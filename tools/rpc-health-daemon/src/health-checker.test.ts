@@ -146,6 +146,35 @@ describe('HealthChecker', () => {
     expect(report.error).toBeTruthy();
   });
 
+  it.each([
+    ['missing', {}],
+    ['negative', { sequence: -1 }],
+    ['fractional', { sequence: 1.5 }],
+    ['too large', { sequence: Number.MAX_SAFE_INTEGER + 1 }],
+    ['NaN-like', { sequence: 'NaN' }],
+    ['exponent string', { sequence: '1e3' }],
+    ['negative string', { sequence: '-5' }],
+    ['null', { sequence: null }],
+  ])('reports a %s ledger sequence as unhealthy', async (_label, result) => {
+    ledgerResult = result;
+
+    const report = await new HealthChecker(url(), 60, alerter).runCheck();
+
+    expect(report.healthy).toBe(false);
+    expect(report.errorCode).toBe('INVALID_LEDGER_SEQUENCE');
+    expect(report.ledgerSequence).toBeNull();
+  });
+
+  it.each([0, '1234', Number.MAX_SAFE_INTEGER])('accepts the ledger sequence %s', async (sequence) => {
+    ledgerResult = { sequence };
+
+    const report = await new HealthChecker(url(), 60, alerter).runCheck();
+
+    expect(report.healthy).toBe(true);
+    expect(report.errorCode).toBeUndefined();
+    expect(report.ledgerSequence).toBe(Number(sequence));
+  });
+
   it('should track health history', async () => {
     const checker = new HealthChecker(url(), 60, alerter);
 
