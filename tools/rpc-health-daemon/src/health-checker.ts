@@ -288,6 +288,15 @@ export class HealthChecker {
             return;
           }
 
+          // A response cut off part way never emits 'end', so settle it here
+          // or the probe would hang and block every later poll.
+          const fail = () => {
+            this.activeRequests.delete(req);
+            reject(new Error('RPC response aborted'));
+          };
+          res.on('aborted', fail);
+          res.on('error', fail);
+
           let data = '';
           res.on('data', (chunk: Buffer) => {
             data += chunk.toString();

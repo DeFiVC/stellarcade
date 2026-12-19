@@ -146,6 +146,22 @@ describe('HealthChecker', () => {
     expect(report.error).toBeTruthy();
   });
 
+  it('settles a probe whose response is cut off, then keeps polling', async () => {
+    await stopMockServer();
+    mockServer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '100' });
+      res.write('{"jsonrpc":', () => res.socket?.destroy());
+    });
+    await new Promise<void>((resolve) => mockServer.listen(TEST_PORT, resolve));
+    const checker = new HealthChecker(url(), 60, alerter);
+
+    for (let poll = 0; poll < 2; poll++) {
+      const report = await checker.runCheck();
+      expect(report.healthy).toBe(false);
+      expect(report.error).toContain('RPC response aborted');
+    }
+  });
+
   it.each([
     ['missing', {}],
     ['negative', { sequence: -1 }],
