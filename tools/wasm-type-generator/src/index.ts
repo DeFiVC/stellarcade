@@ -10,6 +10,7 @@ export type GeneratorErrorCode =
   | 'PARSE_ERROR'
   | 'OUTPUT_MISSING'
   | 'OUTPUT_DRIFT'
+  | 'OUTPUT_ALIASES_INPUT'
   | 'IO_ERROR';
 
 export interface GeneratorOptions {
@@ -39,6 +40,21 @@ export function sha256Hex(data: Buffer | string): string {
   return crypto.createHash('sha256').update(data).digest('hex');
 }
 
+/**
+ * True when both paths lead to the same file: the same path, a symlink or a
+ * hard link. A path that does not exist yet cannot alias anything.
+ */
+function isSameFile(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    const statA = fs.statSync(a, { bigint: true });
+    const statB = fs.statSync(b, { bigint: true });
+    return statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
+  }
+}
+
 export function runGenerator(options: GeneratorOptions): GeneratorResult {
   const mode: 'generate' | 'check' = options.check ? 'check' : 'generate';
   const wasmPath = path.resolve(options.wasm);
@@ -52,6 +68,17 @@ export function runGenerator(options: GeneratorOptions): GeneratorResult {
       outPath,
       errorCode: 'WASM_NOT_FOUND',
       message: `Error: WASM file not found at path: ${wasmPath}`,
+    };
+  }
+
+  if (isSameFile(wasmPath, outPath)) {
+    return {
+      ok: false,
+      mode,
+      wasmPath,
+      outPath,
+      errorCode: 'OUTPUT_ALIASES_INPUT',
+      message: `Error [OUTPUT_ALIASES_INPUT]: output path ${outPath} is the same file as the input WASM ${wasmPath}`,
     };
   }
 

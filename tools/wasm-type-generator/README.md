@@ -18,7 +18,7 @@ npx tsx src/index.ts --wasm <path/to/contract.wasm> --out <path/to/types.ts>
 ### Options
 
 - `-w, --wasm <path>` (required): Path to the compiled Soroban contract `.wasm` file.
-- `-o, --out <path>` (required): Target output path for the generated `.ts` or `.d.ts` definitions.
+- `-o, --out <path>` (required): Target output path for the generated `.ts` or `.d.ts` definitions. It must not be the input file, including through a symlink or hard link; the run fails with `OUTPUT_ALIASES_INPUT` and the input is left unchanged.
 
 ### Example
 

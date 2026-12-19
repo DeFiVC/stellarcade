@@ -1,4 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { runGenerator } from './index';
 import ts from 'typescript';
 import {
   parseWasmContractSpec,
@@ -427,6 +431,51 @@ describe('wasm-type-generator', () => {
       };
       const out = generateTypeScriptDefinitions(mockSpec);
       assertCompiles(out);
+    });
+  });
+});
+
+describe('output path aliasing the input (#1807)', () => {
+  const wasm = createSpecOnlyWasm(specFunction('ping', '', [], []));
+
+  function withInput(run: (dir: string, input: string) => void): void {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wasm-type-gen-alias-'));
+    try {
+      const input = path.join(dir, 'contract.wasm');
+      fs.writeFileSync(input, wasm);
+      run(dir, input);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  function expectRefused(input: string, out: string): void {
+    const result = runGenerator({ wasm: input, out });
+    expect(result.errorCode).toBe('OUTPUT_ALIASES_INPUT');
+    expect(fs.readFileSync(input)).toEqual(wasm);
+  }
+
+  it('refuses the same path and a relative alias of it', () => {
+    withInput((dir, input) => {
+      expectRefused(input, input);
+      expectRefused(input, path.relative(process.cwd(), input));
+    });
+  });
+
+  it('refuses a symlink and a hard link to the input', () => {
+    withInput((dir, input) => {
+      const symlink = path.join(dir, 'symlink.ts');
+      const hardlink = path.join(dir, 'hardlink.ts');
+      fs.symlinkSync(input, symlink);
+      fs.linkSync(input, hardlink);
+      expectRefused(input, symlink);
+      expectRefused(input, hardlink);
+    });
+  });
+
+  it('writes to a distinct destination', () => {
+    withInput((dir, input) => {
+      expect(runGenerator({ wasm: input, out: path.join(dir, 'bindings.ts') }).ok).toBe(true);
     });
   });
 });
