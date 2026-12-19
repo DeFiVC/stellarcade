@@ -51,7 +51,12 @@ const OWNER = {
 };
 
 function tokenFor(payload) {
-  return jwt.sign(payload, 'test-secret', { algorithm: 'HS256', expiresIn: '1h' });
+  return jwt.sign(payload, 'test-secret', {
+    algorithm: 'HS256',
+    expiresIn: '1h',
+    issuer: 'stellarcade',
+    audience: 'stellarcade-api',
+  });
 }
 
 describe('public profile allowlist', () => {

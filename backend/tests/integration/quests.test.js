@@ -38,7 +38,12 @@ app.use((err, req, res, _next) => {
 });
 
 function tokenFor(user) {
-  return jwt.sign(user, 'test-secret', { algorithm: 'HS256', expiresIn: '1h' });
+  return jwt.sign(user, 'test-secret', {
+    algorithm: 'HS256',
+    expiresIn: '1h',
+    issuer: 'stellarcade',
+    audience: 'stellarcade-api',
+  });
 }
 
 describe('GET /quests', () => {

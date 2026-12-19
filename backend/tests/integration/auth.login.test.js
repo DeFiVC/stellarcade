@@ -13,7 +13,7 @@ const mockChallengeStore = new Map();
 
 jest.mock('../../src/config/redis', () => {
   const mockClient = {
-    get: jest.fn(),
+    get: jest.fn(async (key) => mockChallengeStore.get(key) ?? null),
     incr: jest.fn().mockResolvedValue(1),
     expire: jest.fn().mockResolvedValue('OK'),
     ttl: jest.fn().mockResolvedValue(60),

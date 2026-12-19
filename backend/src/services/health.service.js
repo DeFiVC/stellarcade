@@ -236,6 +236,151 @@ const deepHealthCheck = async (options = {}) => {
   };
 };
 
+/**
+ * Worker cycle progress, kept separate from dependency connectivity.
+ * Reachable DB/RPC can coexist with a stale or repeatedly failing worker loop.
+ */
+const DEFAULT_WORKER_STALENESS_MS = 60 * 1000;
+const MAX_TRACKED_CONSECUTIVE_FAILURES = 50;
+
+const resolveWorkerStalenessMs = (options = {}) => {
+  const raw = options.stalenessMs ?? process.env.WORKER_READINESS_STALENESS_MS;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_WORKER_STALENESS_MS;
+};
+
+const isWorkerEnabled = (name) => {
+  if (name === 'oracle') {
+    return process.env.ORACLE_ENABLED === 'true';
+  }
+  if (name === 'indexer') {
+    return process.env.INDEXER_ENABLED === 'true';
+  }
+  return false;
+};
+
+const createWorkerTracker = (name) => ({
+  name,
+  lastAttemptedAt: null,
+  lastSuccessAt: null,
+  lastFailureAt: null,
+  consecutiveFailures: 0,
+  lastError: null,
+});
+
+const workerTrackers = {
+  oracle: createWorkerTracker('oracle'),
+  indexer: createWorkerTracker('indexer'),
+};
+
+/** Record the start of a worker cycle. */
+const recordWorkerCycleAttempt = (name, now = Date.now()) => {
+  const tracker = workerTrackers[name];
+  if (!tracker) return;
+  tracker.lastAttemptedAt = now;
+};
+
+/** Record a completed successful worker cycle. */
+const recordWorkerCycleSuccess = (name, now = Date.now()) => {
+  const tracker = workerTrackers[name];
+  if (!tracker) return;
+  tracker.lastAttemptedAt = now;
+  tracker.lastSuccessAt = now;
+  tracker.lastFailureAt = null;
+  tracker.consecutiveFailures = 0;
+  tracker.lastError = null;
+};
+
+/** Record a failed worker cycle. Failure count is bounded. */
+const recordWorkerCycleFailure = (name, error, now = Date.now()) => {
+  const tracker = workerTrackers[name];
+  if (!tracker) return;
+  tracker.lastAttemptedAt = now;
+  tracker.lastFailureAt = now;
+  tracker.consecutiveFailures = Math.min(
+    tracker.consecutiveFailures + 1,
+    MAX_TRACKED_CONSECUTIVE_FAILURES
+  );
+  tracker.lastError = error && error.message ? error.message : 'worker cycle failed';
+};
+
+/** Test/support hook: reset in-memory progress for a worker. */
+const resetWorkerProgress = (name) => {
+  if (!workerTrackers[name]) return;
+  workerTrackers[name] = createWorkerTracker(name);
+};
+
+const workerStatus = (tracker, { enabled, now, stalenessMs }) => {
+  if (!enabled) {
+    return { status: 'disabled', ready: true, stale: false };
+  }
+  if (tracker.lastSuccessAt == null && tracker.lastAttemptedAt == null) {
+    return { status: 'pending', ready: false, stale: false };
+  }
+  const lastProgressAt = tracker.lastSuccessAt ?? tracker.lastAttemptedAt;
+  const stale = now - lastProgressAt > stalenessMs;
+  if (tracker.consecutiveFailures > 0) {
+    return { status: 'failing', ready: false, stale };
+  }
+  if (stale) {
+    return { status: 'stale', ready: false, stale: true };
+  }
+  return { status: 'ok', ready: true, stale: false };
+};
+
+const describeWorkerProgress = (name, options = {}) => {
+  const tracker = workerTrackers[name] || createWorkerTracker(name);
+  const now = options.now ?? Date.now();
+  const stalenessMs = resolveWorkerStalenessMs(options);
+  const enabled = options.enabled ?? isWorkerEnabled(name);
+  const evaluation = workerStatus(tracker, { enabled, now, stalenessMs });
+  return {
+    enabled,
+    status: evaluation.status,
+    ready: evaluation.ready,
+    stale: evaluation.stale,
+    lastAttemptedAt: tracker.lastAttemptedAt == null ? null : new Date(tracker.lastAttemptedAt).toISOString(),
+    lastSuccessAt: tracker.lastSuccessAt == null ? null : new Date(tracker.lastSuccessAt).toISOString(),
+    lastFailureAt: tracker.lastFailureAt == null ? null : new Date(tracker.lastFailureAt).toISOString(),
+    consecutiveFailures: tracker.consecutiveFailures,
+    stalenessMs,
+  };
+};
+
+/**
+ * Explicit readiness: dependency connectivity and worker progress are
+ * evaluated separately. A healthy DB/RPC with a stale enabled worker is
+ * not ready. Disabled workers do not block readiness.
+ */
+const readinessCheck = async (options = {}) => {
+  const now = options.now ?? Date.now();
+  const dependencies =
+    options.dependencies ||
+    (await deepHealthCheck({ timeoutMs: options.timeoutMs }));
+
+  const workers = {
+    oracle: describeWorkerProgress('oracle', { ...options, now }),
+    indexer: describeWorkerProgress('indexer', { ...options, now }),
+  };
+
+  const dependenciesReady =
+    dependencies.status === 'healthy' || dependencies.status === 'degraded'
+      ? dependencies.dependencies &&
+        Object.values(dependencies.dependencies).every((d) => d.status === 'healthy')
+      : false;
+
+  const workersReady = Object.values(workers).every((w) => w.ready);
+  const ready = Boolean(dependenciesReady && workersReady);
+
+  return {
+    ready,
+    status: ready ? 'ready' : 'not_ready',
+    timestamp: new Date(now).toISOString(),
+    dependencies: dependencies.dependencies || dependencies,
+    workers,
+  };
+};
+
 module.exports = {
   deepHealthCheck,
   checkDatabase,
@@ -243,4 +388,11 @@ module.exports = {
   checkStellar,
   checkSoroban,
   checkContracts,
+  readinessCheck,
+  describeWorkerProgress,
+  recordWorkerCycleAttempt,
+  recordWorkerCycleSuccess,
+  recordWorkerCycleFailure,
+  resetWorkerProgress,
+  isWorkerEnabled,
 };

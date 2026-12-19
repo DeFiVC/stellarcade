@@ -93,7 +93,7 @@ describe("authenticateWallet", () => {
     mockFetchSequence([
       {
         status: 200,
-        body: { challenge: "Sign in to StellarCade\n\nNonce: abc" },
+        body: { challenge: "Sign in to StellarCade\n\nOrigin: http://localhost:3000\nNetwork: testnet\nAddress: GABC123\nIssued: 2026-01-01T00:00:00.000Z\nExpires: 2026-01-01T00:05:00.000Z\n\nNonce: abc" },
       },
       {
         status: 200,
@@ -109,7 +109,7 @@ describe("authenticateWallet", () => {
 
     expect(result).toEqual({ ok: true });
     expect(signMessage).toHaveBeenCalledWith(
-      "Sign in to StellarCade\n\nNonce: abc",
+      "Sign in to StellarCade\n\nOrigin: http://localhost:3000\nNetwork: testnet\nAddress: GABC123\nIssued: 2026-01-01T00:00:00.000Z\nExpires: 2026-01-01T00:05:00.000Z\n\nNonce: abc",
     );
     expect(profileStore.getState().auth).toEqual(
       expect.objectContaining({
@@ -125,7 +125,7 @@ describe("authenticateWallet", () => {
     mockFetchSequence([
       {
         status: 200,
-        body: { challenge: "Sign in to StellarCade\n\nNonce: abc" },
+        body: { challenge: "Sign in to StellarCade\n\nOrigin: http://localhost:3000\nNetwork: testnet\nAddress: GABC123\nIssued: 2026-01-01T00:00:00.000Z\nExpires: 2026-01-01T00:05:00.000Z\n\nNonce: abc" },
       },
     ]);
     const signMessage = vi
@@ -152,7 +152,7 @@ describe("authenticateWallet", () => {
     mockFetchSequence([
       {
         status: 200,
-        body: { challenge: "Sign in to StellarCade\n\nNonce: abc" },
+        body: { challenge: "Sign in to StellarCade\n\nOrigin: http://localhost:3000\nNetwork: testnet\nAddress: GABC123\nIssued: 2026-01-01T00:00:00.000Z\nExpires: 2026-01-01T00:05:00.000Z\n\nNonce: abc" },
       },
       {
         status: 401,

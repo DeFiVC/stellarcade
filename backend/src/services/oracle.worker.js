@@ -594,11 +594,14 @@ const createOracle = (options = {}) => {
    * @returns {Promise<boolean>} true when the cycle ran (this process owns the lease)
    */
   const runCycle = async () => {
+    const healthService = require('./health.service');
+    healthService.recordWorkerCycleAttempt('oracle');
     let owned;
     try {
       owned = await acquireLease();
     } catch (err) {
       logger.error('Oracle lease acquisition failed', { error: err.message, code: err.code });
+      healthService.recordWorkerCycleFailure('oracle', err);
       return false;
     }
     if (!owned) {
@@ -607,15 +610,18 @@ const createOracle = (options = {}) => {
     }
 
     const lease = createLeaseGuard(acquireLease);
+    let cycleFailed = false;
     try {
       await topUpQueue(lease);
     } catch (err) {
+      cycleFailed = true;
       logger.error('Oracle queue top-up failed', { error: err.message, code: err.code });
     }
     if (!lease.lost) {
       try {
         await processRequests(lease);
       } catch (err) {
+        cycleFailed = true;
         logger.error('Oracle request processing failed', { error: err.message, code: err.code });
       }
     }
@@ -623,11 +629,17 @@ const createOracle = (options = {}) => {
       try {
         await reconcileUnresolvedRequests({ lease });
       } catch (err) {
+        cycleFailed = true;
         logger.error('Oracle unresolved-request reconciliation failed', {
           error: err.message,
           code: err.code,
         });
       }
+    }
+    if (cycleFailed) {
+      healthService.recordWorkerCycleFailure('oracle', new Error('oracle cycle completed with errors'));
+    } else {
+      healthService.recordWorkerCycleSuccess('oracle');
     }
     return true;
   };

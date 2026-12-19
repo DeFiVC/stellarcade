@@ -454,10 +454,14 @@ const createIndexer = (options = {}) => {
   };
 
   const runCycle = async () => {
+    const healthService = require('./health.service');
+    healthService.recordWorkerCycleAttempt('indexer');
     try {
       await processEvents();
+      healthService.recordWorkerCycleSuccess('indexer');
     } catch (err) {
       logger.error('Indexer event processing failed', { error: err.message, code: err.code });
+      healthService.recordWorkerCycleFailure('indexer', err);
     }
   };
 

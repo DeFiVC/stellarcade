@@ -202,6 +202,25 @@ export function needsOnboarding(
 }
 
 /**
+ * Fields a wallet-login challenge must expose so the prompt describes which
+ * service and deployment the signature authorizes. Challenges issued before
+ * domain separation lack these lines and must be re-requested (TTL is 5m).
+ */
+const CHALLENGE_CONTEXT_FIELDS = ["Origin:", "Network:", "Address:", "Nonce:"] as const;
+
+/** Returns null when the challenge is complete, otherwise a user-facing reason. */
+export function validateLoginChallenge(challenge: string): string | null {
+  if (typeof challenge !== "string" || !challenge.trim()) {
+    return "Login challenge was empty. Request a new one.";
+  }
+  const missing = CHALLENGE_CONTEXT_FIELDS.filter((field) => !challenge.includes(field));
+  if (missing.length > 0) {
+    return `Login challenge is missing deployment context (${missing.join(", ")}). Request a new one.`;
+  }
+  return null;
+}
+
+/**
  * Completes wallet-signature login: fetch a one-time challenge, have the
  * wallet sign it, exchange the signature for a session JWT, then publish
  * both the token and the resulting profile to the store. This is the only
@@ -224,9 +243,15 @@ export async function authenticateWallet(
     return { ok: false, message: challengeRes.error.message };
   }
 
+  const challenge = challengeRes.data.challenge;
+  const contextError = validateLoginChallenge(challenge);
+  if (contextError) {
+    return { ok: false, message: contextError };
+  }
+
   let signature: string;
   try {
-    signature = await signMessage(challengeRes.data.challenge);
+    signature = await signMessage(challenge);
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to sign login challenge";

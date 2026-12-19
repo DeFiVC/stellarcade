@@ -7,7 +7,7 @@ const leaderboardRoutes = require('./leaderboard.routes');
 const questsRoutes = require('./quests.routes');
 const tournamentsRoutes = require('./tournaments.routes');
 const webhookRoutes = require('./webhook');
-const { getDeepHealth } = require('../controllers/health.controller');
+const { getDeepHealth, getReadiness } = require('../controllers/health.controller');
 
 const router = express.Router();
 
@@ -22,6 +22,7 @@ const healthCheck = (req, res) => {
 const v1Router = express.Router();
 v1Router.get('/health', healthCheck);
 v1Router.get('/health/deep', getDeepHealth);
+v1Router.get('/health/ready', getReadiness);
 v1Router.use('/auth', authRoutes);
 v1Router.use('/games', gamesRoutes);
 v1Router.use('/users', usersRoutes);
@@ -35,6 +36,7 @@ router.use('/v1', v1Router);
 
 router.get('/health', healthCheck);
 router.get('/health/deep', getDeepHealth);
+router.get('/health/ready', getReadiness);
 router.use('/auth', authRoutes);
 router.use('/games', gamesRoutes);
 router.use('/users', usersRoutes);
