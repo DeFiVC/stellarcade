@@ -29,6 +29,8 @@ pub enum Error {
     ClaimNotFound = 4,
     AlreadySettled = 5,
     ClaimAlreadyExists = 6,
+    ClaimNotMatured = 7,
+    PolicyPaused = 8,
 }
 
 #[contract]
@@ -107,6 +109,16 @@ impl WalletClaimsV2 {
         let mut claim = storage::get_claim(&env, claim_id).ok_or(Error::ClaimNotFound)?;
         if claim.settled {
             return Err(Error::AlreadySettled);
+        }
+        if let Some(policy) = storage::get_policy(&env, &claim.wallet) {
+            if policy.paused {
+                return Err(Error::PolicyPaused);
+            }
+            if claim.amount >= policy.threshold_amount
+                && env.ledger().timestamp() < claim.available_after
+            {
+                return Err(Error::ClaimNotMatured);
+            }
         }
         claim.settled = true;
         storage::set_claim(&env, &claim);
