@@ -67,7 +67,11 @@ impl ProfilePerks {
         points: u32,
     ) -> Result<(), Error> {
         require_admin(&env, &admin)?;
-        storage::set_user_state(&env, &user, &UserPerkState { user, points });
+        let state = UserPerkState {
+            user: user.clone(),
+            points,
+        };
+        storage::set_user_state(&env, &user, &state);
         Ok(())
     }
 

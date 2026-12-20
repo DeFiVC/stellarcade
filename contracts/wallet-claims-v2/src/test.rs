@@ -165,7 +165,11 @@ fn settle_claim_rejects_paused_policy_until_unpaused() {
 
     let paused = client.try_settle_claim(&admin, &1u64);
     assert_eq!(paused, Err(Ok(Error::PolicyPaused)));
-    assert!(client.cooldown_threshold_accessor(&wallet).currently_blocked);
+    assert!(
+        client
+            .cooldown_threshold_accessor(&wallet)
+            .currently_blocked
+    );
 
     let during = client.claim_pressure_snapshot(&wallet);
     assert_eq!(during.settled_claims, 0);
