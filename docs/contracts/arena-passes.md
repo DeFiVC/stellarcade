@@ -29,7 +29,7 @@ pub fn issue_passes(env: Env, admin: Address, holders: Vec<PassHolder>)
 
 ### `use_pass`
 ```rust
-pub fn use_pass(env: Env, holder_index: u32)
+pub fn use_pass(env: Env, caller: Address, holder_index: u32) -> Result<(), Error>
 ```
 
 #### Parameters
@@ -37,7 +37,12 @@ pub fn use_pass(env: Env, holder_index: u32)
 | Name | Type |
 |------|------|
 | `env` | `Env` |
+| `caller` | `Address` |
 | `holder_index` | `u32` |
+
+#### Return Type
+
+`Result<(), Error>`
 
 ### `holder_usage_snapshot`
 ```rust

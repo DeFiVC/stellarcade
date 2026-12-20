@@ -1,6 +1,6 @@
 #![no_std]
 
-use soroban_sdk::{contract, contractimpl, Address, Env, Vec};
+use soroban_sdk::{contract, contracterror, contractimpl, Address, Env, Vec};
 
 mod storage;
 #[cfg(test)]
@@ -11,6 +11,16 @@ pub use types::{HolderUsageSnapshot, PassHolder, RenewalWindow};
 
 /// Passes expire within this many seconds of expiry — renewal window is open.
 const RENEWAL_WINDOW_SECS: u64 = 86_400; // 24 hours
+
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Error {
+    NotAuthorized = 1,
+    PassNotFound = 2,
+    PassExpired = 3,
+    NoUsesRemaining = 4,
+}
 
 #[contract]
 pub struct ArenaPasses;
@@ -30,17 +40,30 @@ impl ArenaPasses {
         }
     }
 
-    pub fn use_pass(env: Env, holder_index: u32) {
+    pub fn use_pass(env: Env, caller: Address, holder_index: u32) -> Result<(), Error> {
+        caller.require_auth();
+        let now = env.ledger().timestamp();
         let mut holders = storage::get_holders(&env);
         for i in 0..holders.len() {
             let mut h = holders.get(i).unwrap();
-            if h.holder_index == holder_index && h.uses_remaining > 0 {
-                h.uses_remaining -= 1;
-                holders.set(i, h);
-                storage::set_holders(&env, &holders);
-                return;
+            if h.holder_index != holder_index {
+                continue;
             }
+            if h.holder != caller {
+                return Err(Error::NotAuthorized);
+            }
+            if now >= h.expires_at {
+                return Err(Error::PassExpired);
+            }
+            if h.uses_remaining == 0 {
+                return Err(Error::NoUsesRemaining);
+            }
+            h.uses_remaining -= 1;
+            holders.set(i, h);
+            storage::set_holders(&env, &holders);
+            return Ok(());
         }
+        Err(Error::PassNotFound)
     }
 
     pub fn holder_usage_snapshot(env: Env) -> HolderUsageSnapshot {

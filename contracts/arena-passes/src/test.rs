@@ -5,7 +5,7 @@ use soroban_sdk::{
     vec, Address, Env,
 };
 
-use crate::{ArenaPasses, ArenaPassesClient, PassHolder};
+use crate::{ArenaPasses, ArenaPassesClient, Error, PassHolder};
 
 fn setup() -> (
     Env,
@@ -26,23 +26,27 @@ fn setup() -> (
 fn holder_usage_snapshot_success_path() {
     let (env, admin, _id, client) = setup();
     // ledger timestamp = 0; expires_at = 1000 → active
+    let holder_a = Address::generate(&env);
+    let holder_b = Address::generate(&env);
     let holders = vec![
         &env,
         PassHolder {
             holder_index: 0,
+            holder: holder_a.clone(),
             uses_remaining: 5,
             issued_at: 0,
             expires_at: 1000,
         },
         PassHolder {
             holder_index: 1,
+            holder: holder_b,
             uses_remaining: 3,
             issued_at: 0,
             expires_at: 1000,
         },
     ];
     client.issue_passes(&admin, &holders);
-    client.use_pass(&0);
+    client.use_pass(&holder_a, &0);
 
     let snap = client.holder_usage_snapshot();
     assert_eq!(snap.total_holders, 2);
@@ -68,6 +72,7 @@ fn renewal_window_within_24h_of_expiry() {
         &env,
         PassHolder {
             holder_index: 7,
+            holder: Address::generate(&env),
             uses_remaining: 2,
             issued_at: 0,
             expires_at: 3600,
@@ -101,6 +106,7 @@ fn renewal_window_expired_pass_reports_zero_without_underflow() {
         &env,
         PassHolder {
             holder_index: 3,
+            holder: Address::generate(&env),
             uses_remaining: 1,
             issued_at: 0,
             expires_at: 100,
@@ -134,6 +140,7 @@ fn issue_passes_by_non_admin_leaves_holders_unchanged() {
         &env,
         PassHolder {
             holder_index: 1,
+            holder: Address::generate(&env),
             uses_remaining: 2,
             issued_at: 0,
             expires_at: 1000,
@@ -153,10 +160,12 @@ fn issue_passes_by_non_admin_leaves_holders_unchanged() {
 #[test]
 fn use_pass_decrements_remaining_uses_once() {
     let (env, admin, _id, client) = setup();
+    let holder = Address::generate(&env);
     let holders = vec![
         &env,
         PassHolder {
             holder_index: 4,
+            holder: holder.clone(),
             uses_remaining: 1,
             issued_at: 0,
             expires_at: 1000,
@@ -164,10 +173,92 @@ fn use_pass_decrements_remaining_uses_once() {
     ];
     client.issue_passes(&admin, &holders);
 
-    client.use_pass(&4);
+    client.use_pass(&holder, &4);
     let snap = client.holder_usage_snapshot();
     assert_eq!(snap.total_uses_remaining, 0);
 
-    client.use_pass(&4);
+    let exhausted = client.try_use_pass(&holder, &4);
+    assert_eq!(exhausted, Err(Ok(Error::NoUsesRemaining)));
     assert_eq!(client.holder_usage_snapshot().total_uses_remaining, 0);
+}
+
+// Regression for #1741: only the bound holder principal may consume a pass,
+// and an unrelated caller leaves remaining uses untouched.
+#[test]
+fn unrelated_caller_cannot_consume_another_holders_uses() {
+    let (env, admin, _id, client) = setup();
+    let holder = Address::generate(&env);
+    let intruder = Address::generate(&env);
+    let holders = vec![
+        &env,
+        PassHolder {
+            holder_index: 5,
+            holder: holder.clone(),
+            uses_remaining: 2,
+            issued_at: 0,
+            expires_at: 1000,
+        },
+    ];
+    client.issue_passes(&admin, &holders);
+
+    let denied = client.try_use_pass(&intruder, &5);
+    assert_eq!(denied, Err(Ok(Error::NotAuthorized)));
+    assert_eq!(client.holder_usage_snapshot().total_uses_remaining, 2);
+
+    client.use_pass(&holder, &5);
+    assert_eq!(client.holder_usage_snapshot().total_uses_remaining, 1);
+}
+
+// Regression for #1741: consumption fails at expires_at and beyond without
+// changing remaining uses; the bound holder can still use it one second early.
+#[test]
+fn use_pass_rejects_at_and_after_expiry_without_decrementing() {
+    let (env, admin, _id, client) = setup();
+    let holder = Address::generate(&env);
+    let holders = vec![
+        &env,
+        PassHolder {
+            holder_index: 6,
+            holder: holder.clone(),
+            uses_remaining: 3,
+            issued_at: 0,
+            expires_at: 1000,
+        },
+    ];
+    client.issue_passes(&admin, &holders);
+
+    env.ledger().with_mut(|li| li.timestamp = 999);
+    client.use_pass(&holder, &6);
+    assert_eq!(client.holder_usage_snapshot().total_uses_remaining, 2);
+
+    env.ledger().with_mut(|li| li.timestamp = 1000);
+    let at_expiry = client.try_use_pass(&holder, &6);
+    assert_eq!(at_expiry, Err(Ok(Error::PassExpired)));
+    assert_eq!(client.holder_usage_snapshot().total_uses_remaining, 2);
+
+    env.ledger().with_mut(|li| li.timestamp = 1001);
+    let past_expiry = client.try_use_pass(&holder, &6);
+    assert_eq!(past_expiry, Err(Ok(Error::PassExpired)));
+    assert_eq!(client.holder_usage_snapshot().total_uses_remaining, 2);
+}
+
+#[test]
+fn use_pass_rejects_unknown_holder_index() {
+    let (env, admin, _id, client) = setup();
+    let holder = Address::generate(&env);
+    let holders = vec![
+        &env,
+        PassHolder {
+            holder_index: 8,
+            holder: holder.clone(),
+            uses_remaining: 1,
+            issued_at: 0,
+            expires_at: 1000,
+        },
+    ];
+    client.issue_passes(&admin, &holders);
+
+    let missing = client.try_use_pass(&holder, &99);
+    assert_eq!(missing, Err(Ok(Error::PassNotFound)));
+    assert_eq!(client.holder_usage_snapshot().total_uses_remaining, 1);
 }
