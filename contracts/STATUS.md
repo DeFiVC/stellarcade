@@ -136,7 +136,7 @@ result whenever membership or test attributes change;
 | `prize-pool` | member | 35 |
 | `prize-router-v2` | member | 12 |
 | `prize-streamer` | member | 8 |
-| `profile-perks` | member | 7 |
+| `profile-perks` | member | 8 |
 | `quest-ledger-v2` | member | 7 |
 | `quest-redeemer` | member | 11 |
 | `queue-rewards` | member | 5 |

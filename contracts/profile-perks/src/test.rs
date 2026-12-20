@@ -132,6 +132,27 @@ fn test_unlock_gap_all_perks_unlocked() {
     assert!(gap.all_perks_unlocked);
 }
 
+#[test]
+fn test_set_catalog_before_init_is_not_initialized() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(ProfilePerks, ());
+    let client = ProfilePerksClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    let catalog = PerkCatalog {
+        is_paused: false,
+        tiers: vec![
+            &env,
+            PerkTier {
+                perk_id: 1,
+                required_points: 1,
+            },
+        ],
+    };
+    let res = client.try_set_catalog(&admin, &catalog);
+    assert_eq!(res, Err(Ok(Error::NotInitialized)));
+}
+
 // Regression for #1743: catalog and points are reachable only through the
 // public client, and empty reads stay predictable before configuration.
 #[test]
