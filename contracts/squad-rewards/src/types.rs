@@ -1,12 +1,13 @@
 #![allow(dead_code)]
 
-use soroban_sdk::contracttype;
+use soroban_sdk::{contracttype, Address};
 
 /// Per-member payout record within a squad reward round.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MemberPayout {
     pub member_index: u32,
+    pub member: Address,
     pub amount: i128,
     pub claimed: bool,
 }

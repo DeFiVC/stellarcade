@@ -1,6 +1,6 @@
 #![no_std]
 
-use soroban_sdk::{contract, contractimpl, Address, Env, Vec};
+use soroban_sdk::{contract, contracterror, contractimpl, Address, Env, Vec};
 
 mod storage;
 #[cfg(test)]
@@ -8,6 +8,15 @@ mod test;
 mod types;
 
 pub use types::{ClaimReadiness, MemberPayout, TeamPayoutCoverage};
+
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Error {
+    NotAuthorized = 1,
+    MemberNotFound = 2,
+    AlreadyClaimed = 3,
+}
 
 #[contract]
 pub struct SquadRewards;
@@ -34,17 +43,28 @@ impl SquadRewards {
         }
     }
 
-    pub fn claim(env: Env, member_index: u32) {
+    /// Marks the caller's own member record as claimed. Flipping this record
+    /// alone is not proof that any token transfer happened.
+    pub fn claim(env: Env, caller: Address, member_index: u32) -> Result<(), Error> {
+        caller.require_auth();
         let mut members = storage::get_members(&env);
         for i in 0..members.len() {
             let mut m = members.get(i).unwrap();
-            if m.member_index == member_index && !m.claimed {
-                m.claimed = true;
-                members.set(i, m);
-                storage::set_members(&env, &members);
-                return;
+            if m.member_index != member_index {
+                continue;
             }
+            if m.member != caller {
+                return Err(Error::NotAuthorized);
+            }
+            if m.claimed {
+                return Err(Error::AlreadyClaimed);
+            }
+            m.claimed = true;
+            members.set(i, m);
+            storage::set_members(&env, &members);
+            return Ok(());
         }
+        Err(Error::MemberNotFound)
     }
 
     pub fn team_payout_coverage(env: Env) -> TeamPayoutCoverage {

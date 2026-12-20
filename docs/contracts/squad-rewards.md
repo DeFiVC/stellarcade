@@ -41,8 +41,10 @@ pub fn register_members(env: Env, admin: Address, payouts: Vec<MemberPayout>)
 | `payouts` | `Vec<MemberPayout>` |
 
 ### `claim`
+Marks the caller's own member record as claimed. Flipping this record alone is not proof that any token transfer happened.
+
 ```rust
-pub fn claim(env: Env, member_index: u32)
+pub fn claim(env: Env, caller: Address, member_index: u32) -> Result<(), Error>
 ```
 
 #### Parameters
@@ -50,7 +52,12 @@ pub fn claim(env: Env, member_index: u32)
 | Name | Type |
 |------|------|
 | `env` | `Env` |
+| `caller` | `Address` |
 | `member_index` | `u32` |
+
+#### Return Type
+
+`Result<(), Error>`
 
 ### `team_payout_coverage`
 ```rust
