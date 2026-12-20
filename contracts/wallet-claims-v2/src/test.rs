@@ -173,7 +173,7 @@ fn settle_claim_rejects_paused_policy_until_unpaused() {
 
     let during = client.claim_pressure_snapshot(&wallet);
     assert_eq!(during.settled_claims, 0);
-    assert_eq!(during.pending_claims, 1);
+    assert_eq!(during.matured_claims, 1);
     assert_eq!(during.pending_amount, 150);
 
     client.set_cooldown_policy(&admin, &wallet, &600u64, &100i128, &false);
