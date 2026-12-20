@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useWalletStatus } from "../hooks/useWalletStatus";
-import { ApiClient, type QuestProgressDto } from "./typed-api-sdk";
+import { ApiClient, type QuestProgressDto, type RecentGameItem } from "./typed-api-sdk";
 
 /**
  * Player-facing data sources and hooks.
@@ -16,8 +16,10 @@ export interface SettledRound {
   id: string;
   game: string;
   gameType: "coinflip" | "dice" | "gauntlet";
-  wagerXlm: number;
-  payoutXlm: number;
+  /** XLM wagered; `null` when the DTO amount is missing or malformed (see `parseAmountXlm`). */
+  wagerXlm: number | null;
+  /** XLM paid out; `null` when the DTO amount is missing or malformed (see `parseAmountXlm`). */
+  payoutXlm: number | null;
   outcome: "WIN" | "LOSS";
   settledAt: number;
   /** Commit-reveal proof material, for deep-linking into /verify. */
@@ -162,8 +164,89 @@ export function mapQuests(dtos?: QuestProgressDto[] | null): Quest[] {
 }
 
 /**
+ * Parses an XLM amount out of a backend DTO field.
+ *
+ * Explicit outcomes:
+ * - finite number `>= 0` → the value (boundary: `0` is valid)
+ * - numeric string parsing to a finite `>= 0` number → that value
+ * - missing (`undefined`/`null`/empty string), `NaN`, `±Infinity`,
+ *   negative, or non-numeric → `null`
+ *
+ * `null` means "malformed or missing"; it is never coerced to `0`.
+ */
+export function parseAmountXlm(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") return null;
+    const value = Number(trimmed);
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  return null;
+}
+
+/**
+ * Maps raw recent-game DTOs into settled history rows.
+ *
+ * Only terminal supported results enter settled history: a row must have
+ * `status` of `"resolved"` and a `result` of `"win"` or `"loss"`
+ * (case-insensitive). Pending, refunded, unknown or missing statuses — and
+ * resolved rows without a supported result — are dropped, so they can never
+ * increase losses or settled totals.
+ *
+ * Amounts go through `parseAmountXlm`; malformed or missing amounts are
+ * exposed as `null` instead of a fabricated zero wager or payout.
+ */
+export function mapSettledRounds(dtos: RecentGameItem[]): SettledRound[] {
+  const mapped: SettledRound[] = [];
+
+  for (const dto of dtos) {
+    const status = String(dto.status ?? "").toLowerCase();
+    const result = String(dto.result ?? "").toLowerCase();
+    if (status !== "resolved" || (result !== "win" && result !== "loss")) {
+      continue;
+    }
+
+    const rawType = String(dto.game_type || "coin-flip").toLowerCase();
+    let gameType: SettledRound["gameType"] = "coinflip";
+    let gameName = "Coin Flip";
+    if (rawType.includes("dice")) {
+      gameType = "dice";
+      gameName = "Verifiable Dice Roll";
+    } else if (rawType.includes("gauntlet") || rawType.includes("prize")) {
+      gameType = "gauntlet";
+      gameName = "Prize Pool Gauntlet";
+    }
+
+    mapped.push({
+      id: String(dto.chain_game_id || dto.id || ""),
+      game: gameName,
+      gameType,
+      wagerXlm: parseAmountXlm(dto.bet_amount),
+      payoutXlm: parseAmountXlm(dto.payout),
+      outcome: result === "win" ? "WIN" : "LOSS",
+      settledAt: dto.resolved_at
+        ? new Date(dto.resolved_at).getTime()
+        : dto.created_at
+          ? new Date(dto.created_at).getTime()
+          : Date.now(),
+      serverSeed: String(dto.server_seed || ""),
+      commitHash: String(dto.commit_hash || ""),
+      clientSeed: String(dto.client_seed || ""),
+      nonce: Number(dto.nonce || 0),
+      rangeSize: Number(dto.range_size || 2),
+    });
+  }
+
+  return mapped;
+}
+
+/**
  * Rounds this wallet has settled.
  * Loads the connected wallet's settled rounds from GET /api/games/recent?player=.
+ * Only terminal resolved win/loss rows are kept (see `mapSettledRounds`).
  */
 export function useSettledRounds(
   playerOverride?: string | null,
@@ -194,42 +277,7 @@ export function useSettledRounds(
       .then((result) => {
         if (!active) return;
         if (result.success) {
-          const mapped: SettledRound[] = (result.data.items || []).map((dto) => {
-            const rawType = String(dto.game_type || "coin-flip").toLowerCase();
-            let gameType: SettledRound["gameType"] = "coinflip";
-            let gameName = "Coin Flip";
-            if (rawType.includes("dice")) {
-              gameType = "dice";
-              gameName = "Verifiable Dice Roll";
-            } else if (rawType.includes("gauntlet") || rawType.includes("prize")) {
-              gameType = "gauntlet";
-              gameName = "Prize Pool Gauntlet";
-            }
-
-            const isWin =
-              String(dto.result || "").toLowerCase() === "win" ||
-              (Number(dto.payout || 0) > 0 && String(dto.status || "") === "resolved");
-
-            return {
-              id: String(dto.chain_game_id || dto.id || ""),
-              game: gameName,
-              gameType,
-              wagerXlm: Number(dto.bet_amount || 0),
-              payoutXlm: Number(dto.payout || 0),
-              outcome: isWin ? "WIN" : "LOSS",
-              settledAt: dto.resolved_at
-                ? new Date(dto.resolved_at).getTime()
-                : dto.created_at
-                  ? new Date(dto.created_at).getTime()
-                  : Date.now(),
-              serverSeed: String(dto.server_seed || ""),
-              commitHash: String(dto.commit_hash || ""),
-              clientSeed: String(dto.client_seed || ""),
-              nonce: Number(dto.nonce || 0),
-              rangeSize: Number(dto.range_size || 2),
-            };
-          });
-          setItems(mapped);
+          setItems(mapSettledRounds(result.data.items || []));
           setError(undefined);
         } else {
           setError(result.error.message || "Failed to load settled rounds.");

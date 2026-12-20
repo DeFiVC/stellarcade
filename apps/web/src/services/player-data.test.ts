@@ -1,7 +1,14 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
-import { mapQuests, useQuests, useSettledRounds, useLeaderboard } from "./player-data";
-import { ApiClient } from "./typed-api-sdk";
+import {
+  mapQuests,
+  mapSettledRounds,
+  parseAmountXlm,
+  useQuests,
+  useSettledRounds,
+  useLeaderboard,
+} from "./player-data";
+import { ApiClient, type RecentGameItem } from "./typed-api-sdk";
 
 vi.mock("../hooks/useWalletStatus", () => ({
   useWalletStatus: vi.fn(() => ({ address: null, status: "DISCONNECTED" })),
@@ -170,6 +177,85 @@ describe("useQuests hook", () => {
     });
 
     expect(result.current.error).toBe("Failed to connect to backend");
+  });
+});
+
+describe("parseAmountXlm", () => {
+  it("keeps finite nonnegative numbers and numeric strings, rejects everything else", () => {
+    expect(parseAmountXlm(0)).toBe(0);
+    expect(parseAmountXlm(1.5)).toBe(1.5);
+    expect(parseAmountXlm("2.25")).toBe(2.25);
+    expect(parseAmountXlm(" 3 ")).toBe(3);
+
+    expect(parseAmountXlm(undefined)).toBeNull();
+    expect(parseAmountXlm(null)).toBeNull();
+    expect(parseAmountXlm("")).toBeNull();
+    expect(parseAmountXlm("   ")).toBeNull();
+    expect(parseAmountXlm(-1)).toBeNull();
+    expect(parseAmountXlm("-0.5")).toBeNull();
+    expect(parseAmountXlm(Number.NaN)).toBeNull();
+    expect(parseAmountXlm(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(parseAmountXlm(Number.NEGATIVE_INFINITY)).toBeNull();
+    expect(parseAmountXlm("Infinity")).toBeNull();
+    expect(parseAmountXlm("not-a-number")).toBeNull();
+    expect(parseAmountXlm(true)).toBeNull();
+    expect(parseAmountXlm({})).toBeNull();
+  });
+});
+
+describe("mapSettledRounds", () => {
+  const round = (overrides: Record<string, unknown>): RecentGameItem =>
+    ({
+      id: 1,
+      chain_game_id: "41",
+      game_type: "coin-flip",
+      bet_amount: 10,
+      payout: 19.5,
+      result: "win",
+      status: "resolved",
+      created_at: "2026-10-17T12:00:00Z",
+      resolved_at: "2026-10-17T12:01:00Z",
+      ...overrides,
+    }) as unknown as RecentGameItem;
+
+  it("lets only terminal resolved win/loss rows into settled history", () => {
+    const mapped = mapSettledRounds([
+      round({ id: 1, chain_game_id: "41", result: "win", status: "resolved" }),
+      round({ id: 2, chain_game_id: "42", result: "loss", status: "resolved", payout: 0 }),
+      // Pending rows are not settled: they must not add losses or totals.
+      round({ id: 3, chain_game_id: "43", result: "pending", status: "pending", payout: 0 }),
+      round({ id: 4, chain_game_id: "44", result: "win", status: "pending" }),
+      // Refunded and unknown statuses are not settled outcomes either.
+      round({ id: 5, chain_game_id: "45", result: "refunded", status: "refunded" }),
+      round({ id: 6, chain_game_id: "46", result: "", status: "resolved" }),
+      round({ id: 7, chain_game_id: "47", result: "win", status: null }),
+    ]);
+
+    expect(mapped).toHaveLength(2);
+    expect(mapped.map((r) => r.outcome)).toEqual(["WIN", "LOSS"]);
+    expect(mapped.filter((r) => r.outcome === "LOSS")).toHaveLength(1);
+    expect(mapped.map((r) => r.id)).toEqual(["41", "42"]);
+  });
+
+  it("exposes missing or malformed amounts as null instead of a fabricated zero", () => {
+    const mapped = mapSettledRounds([
+      round({ id: 1, bet_amount: "1.5", payout: "2.25" }),
+      round({ id: 2, bet_amount: 0, payout: 0 }),
+      round({ id: 3, bet_amount: -1, payout: 0 }),
+      round({ id: 4, bet_amount: Number.POSITIVE_INFINITY, payout: Number.NaN }),
+      round({ id: 5, bet_amount: "not-a-number", payout: "" }),
+      round({ id: 6, bet_amount: undefined, payout: undefined }),
+    ]);
+
+    expect(mapped).toHaveLength(6);
+    expect(mapped.map((r) => [r.wagerXlm, r.payoutXlm])).toEqual([
+      [1.5, 2.25],
+      [0, 0],
+      [null, 0],
+      [null, null],
+      [null, null],
+      [null, null],
+    ]);
   });
 });
 
