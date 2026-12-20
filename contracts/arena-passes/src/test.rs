@@ -234,11 +234,14 @@ fn use_pass_rejects_at_and_after_expiry_without_decrementing() {
     env.ledger().with_mut(|li| li.timestamp = 1000);
     let at_expiry = client.try_use_pass(&holder, &6);
     assert_eq!(at_expiry, Err(Ok(Error::PassExpired)));
-    assert_eq!(client.holder_usage_snapshot().total_uses_remaining, 2);
 
     env.ledger().with_mut(|li| li.timestamp = 1001);
     let past_expiry = client.try_use_pass(&holder, &6);
     assert_eq!(past_expiry, Err(Ok(Error::PassExpired)));
+
+    // The snapshot only counts uses for active holders, so return to the
+    // active window to prove neither rejected attempt decremented.
+    env.ledger().with_mut(|li| li.timestamp = 999);
     assert_eq!(client.holder_usage_snapshot().total_uses_remaining, 2);
 }
 
