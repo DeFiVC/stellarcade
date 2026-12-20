@@ -24,7 +24,12 @@ export default function HistoryPage() {
   const settled = rounds.length;
   const hasRounds = settled > 0;
   const wins = rounds.filter((m) => m.outcome === "WIN").length;
-  const netXlm = rounds.reduce((sum, m) => sum + m.payoutXlm - m.wagerXlm, 0);
+  // Rows with malformed/missing amounts are excluded from the net rather
+  // than counted as a fabricated zero.
+  const netXlm = rounds.reduce((sum, m) => {
+    if (m.wagerXlm === null || m.payoutXlm === null) return sum;
+    return sum + m.payoutXlm - m.wagerXlm;
+  }, 0);
 
   return (
     <motion.div
@@ -136,7 +141,7 @@ export default function HistoryPage() {
                         </div>
                       </td>
                       <td className="px-5 py-3.5 text-right font-mono font-semibold tabular-nums text-foreground">
-                        {m.wagerXlm} XLM
+                        {m.wagerXlm === null ? "—" : `${m.wagerXlm} XLM`}
                       </td>
                       <td className="px-5 py-3.5">
                         <span
@@ -156,7 +161,11 @@ export default function HistoryPage() {
                           isWin ? "text-emerald-400" : "text-muted-foreground",
                         )}
                       >
-                        {m.payoutXlm > 0 ? `+${m.payoutXlm} XLM` : "0 XLM"}
+                        {m.payoutXlm === null
+                          ? "—"
+                          : m.payoutXlm > 0
+                            ? `+${m.payoutXlm} XLM`
+                            : "0 XLM"}
                       </td>
                       <td className="px-5 py-3.5 text-muted-foreground">
                         {new Date(m.settledAt).toLocaleString()}
