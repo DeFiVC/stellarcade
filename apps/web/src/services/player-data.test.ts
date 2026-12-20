@@ -63,6 +63,7 @@ describe("mapQuests", () => {
     expect(login?.total).toBe(1);
     expect(login?.completed).toBe(true);
     expect(login?.claimed).toBe(true);
+    expect(login?.xpReward).toBe(50);
 
     const play = mapped.find((q) => q.id === "play-5-games");
     expect(play).toBeDefined();
@@ -70,6 +71,7 @@ describe("mapQuests", () => {
     expect(play?.total).toBe(5);
     expect(play?.completed).toBe(false);
     expect(play?.claimed).toBe(false);
+    expect(play?.xpReward).toBe(150);
 
     const win = mapped.find((q) => q.id === "win-3-games");
     expect(win).toBeDefined();
@@ -77,6 +79,7 @@ describe("mapQuests", () => {
     expect(win?.total).toBe(3);
     expect(win?.completed).toBe(true);
     expect(win?.claimed).toBe(false);
+    expect(win?.xpReward).toBe(250);
 
     const custom = mapped.find((q) => q.id === "community-challenge");
     expect(custom).toBeDefined();
@@ -84,6 +87,32 @@ describe("mapQuests", () => {
     expect(custom?.progress).toBe(8);
     expect(custom?.total).toBe(10);
     expect(custom?.completed).toBe(false);
+    // Unknown quest ids carry no server-published reward: never a fabricated XP amount.
+    expect(custom?.xpReward).toBeNull();
+    expect(custom?.desc).toMatch(/not published/i);
+  });
+
+  it("marks rewards unavailable for unknown quests instead of inventing XP", () => {
+    const [unknown] = mapQuests([
+      {
+        questId: "mystery-quest",
+        progress: 0,
+        target: 3,
+        claimed: false,
+        streak: 0,
+      },
+    ]);
+
+    expect(unknown.id).toBe("mystery-quest");
+    expect(unknown.title).toBe("Mystery Quest");
+    expect(unknown.total).toBe(3);
+    expect(unknown.xpReward).toBeNull();
+    expect(unknown.xpReward).not.toBe(100);
+
+    const catalog = mapQuests(null);
+    expect(catalog.find((q) => q.id === "daily-login")?.xpReward).toBe(50);
+    expect(catalog.find((q) => q.id === "play-5-games")?.xpReward).toBe(150);
+    expect(catalog.find((q) => q.id === "win-3-games")?.xpReward).toBe(250);
   });
 });
 

@@ -53,7 +53,8 @@ export interface Quest {
   id: string;
   title: string;
   category: "Daily" | "Weekly" | "Special";
-  xpReward: number;
+  /** XP the server awards; null when no verified reward is published. */
+  xpReward: number | null;
   progress: number;
   total: number;
   completed: boolean;
@@ -115,6 +116,8 @@ export const KNOWN_QUESTS: Record<string, QuestMetadata> = {
  * Maps raw backend QuestProgressDto objects to frontend Quest records.
  * When dtos is null/undefined or empty (e.g. no wallet connected), default
  * catalog definitions are returned with zero progress.
+ * Quest ids missing from KNOWN_QUESTS get `xpReward: null` — the backend
+ * publishes no reward for them, so none is inferred.
  * Rewards are never marked as claimable here because reward minting is coming soon.
  */
 export function mapQuests(dtos?: QuestProgressDto[] | null): Quest[] {
@@ -133,30 +136,29 @@ export function mapQuests(dtos?: QuestProgressDto[] | null): Quest[] {
   }
 
   return dtos.map((dto) => {
-    const meta = KNOWN_QUESTS[dto.questId] ?? {
-      title: dto.questId
-        .replace(/-/g, " ")
-        .replace(/\b\w/g, (c) => c.toUpperCase()),
-      category: "Special",
-      xpReward: 100,
-      total: dto.target || 1,
-      desc: `Complete the ${dto.questId} quest.`,
-    };
-
-    const target = dto.target > 0 ? dto.target : meta.total;
+    const meta = KNOWN_QUESTS[dto.questId];
+    const target = dto.target > 0 ? dto.target : (meta?.total ?? 1);
     const progress = Math.max(0, dto.progress);
     const completed = progress >= target;
 
     return {
       id: dto.questId,
-      title: meta.title,
-      category: meta.category,
-      xpReward: meta.xpReward,
+      title: meta
+        ? meta.title
+        : dto.questId
+            .replace(/-/g, " ")
+            .replace(/\b\w/g, (c) => c.toUpperCase()),
+      category: meta ? meta.category : "Special",
+      // The backend quest DTO carries no reward field, so an unknown quest
+      // has no verified payout — never infer one from the quest id.
+      xpReward: meta ? meta.xpReward : null,
       progress,
       total: target,
       completed,
       claimed: Boolean(dto.claimed),
-      desc: meta.desc,
+      desc: meta
+        ? meta.desc
+        : "The server has not published a definition or reward for this quest yet.",
     };
   });
 }
