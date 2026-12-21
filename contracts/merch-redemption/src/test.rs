@@ -1,4 +1,7 @@
-use soroban_sdk::{testutils::{Address as _, Ledger as _}, Env, Symbol};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger as _},
+    Env, Symbol,
+};
 
 use super::*;
 use crate::storage::set_claim_window;
