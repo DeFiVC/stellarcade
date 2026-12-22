@@ -100,3 +100,52 @@ fn test_unauthorized_and_invariants() {
     let res = s.client.try_redeem_voucher(&s.admin, &100u64);
     assert_eq!(res, Err(Ok(Error::AlreadyRedeemed)));
 }
+
+#[test]
+fn issue_voucher_rejects_reused_voucher_id_before_changing_totals() {
+    let s = setup();
+    s.client
+        .upsert_round(&s.admin, &1u32, &10u64, &0u64, &false);
+    s.client.issue_voucher(&s.admin, &100u64, &1u32);
+
+    let before = s.client.voucher_issuance_summary(&1u32);
+    assert_eq!(before.total_issued, 1);
+
+    // Same-round reuse must fail and leave totals unchanged.
+    let result = s.client.try_issue_voucher(&s.admin, &100u64, &1u32);
+    assert!(result.is_err());
+
+    let after = s.client.voucher_issuance_summary(&1u32);
+    assert_eq!(after.total_issued, 1);
+
+    // Original voucher record preserved.
+    let gap = s.client.redemption_gap_accessor(&100u64);
+    assert!(gap.exists);
+    assert_eq!(gap.round_id, 1);
+    assert!(!gap.redeemed);
+}
+
+#[test]
+fn reused_voucher_id_cannot_reset_redeemed_state_across_rounds() {
+    let s = setup();
+    s.client
+        .upsert_round(&s.admin, &1u32, &10u64, &0u64, &false);
+    s.client
+        .upsert_round(&s.admin, &2u32, &10u64, &0u64, &false);
+    s.client.issue_voucher(&s.admin, &200u64, &1u32);
+    s.env.ledger().set_timestamp(500);
+    s.client.redeem_voucher(&s.admin, &200u64);
+
+    // Cross-round reuse must fail; original stays redeemed in round 1.
+    let result = s.client.try_issue_voucher(&s.admin, &200u64, &2u32);
+    assert!(result.is_err());
+
+    let gap = s.client.redemption_gap_accessor(&200u64);
+    assert_eq!(gap.round_id, 1);
+    assert!(gap.redeemed);
+
+    let round1 = s.client.voucher_issuance_summary(&1u32);
+    assert_eq!(round1.total_issued, 1);
+    let round2 = s.client.voucher_issuance_summary(&2u32);
+    assert_eq!(round2.total_issued, 0);
+}

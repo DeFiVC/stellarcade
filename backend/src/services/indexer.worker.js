@@ -1,3 +1,4 @@
+const { createHash } = require('node:crypto');
 const StellarSdk = require('@stellar/stellar-sdk');
 const logger = require('../utils/logger');
 
@@ -34,6 +35,9 @@ const GAME_DEFINITIONS = {
     snapshotMethod: 'get_game',
     sideFromData: (data) => SIDES[Number(data.side)] || null,
     sideFromSnapshot: (snapshot) => SIDES[Number(snapshot.side)] || null,
+    // coin-flip Game.side is a u32 restricted to 0 (heads) or 1 (tails).
+    isValidSnapshotSide: (snapshot) =>
+      Number.isInteger(snapshot.side) && snapshot.side >= 0 && snapshot.side < SIDES.length,
   },
   [DICE_ROLL_GAME_TYPE]: {
     placedTopic: ROLL_PLACED_TOPIC,
@@ -44,6 +48,9 @@ const GAME_DEFINITIONS = {
     // shared `side` column holds both "heads"/"tails" and a die face.
     sideFromData: (data) => String(data.prediction),
     sideFromSnapshot: (snapshot) => String(snapshot.prediction),
+    // dice-roll Roll.prediction is a u32 restricted to MIN_FACE..=MAX_FACE.
+    isValidSnapshotSide: (snapshot) =>
+      Number.isInteger(snapshot.prediction) && snapshot.prediction >= 1 && snapshot.prediction <= 6,
   },
 };
 
@@ -75,16 +82,62 @@ const normalizeTxHash = (hash) => {
   return normalized;
 };
 
+/**
+ * An on-chain wager is an i128 token amount in stroops: it must be present
+ * and nonnegative. Returns false for null, undefined, empty, fractional or
+ * non-numeric values (BigInt('') and BigInt(null) would silently coerce).
+ */
+const isNonNegativeAmount = (value) => {
+  if (value === null || value === undefined || value === '') return false;
+  try {
+    return BigInt(value) >= 0n;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Validates a contract snapshot before it is used to reconstruct a game row
+ * (#1724). Returns null when the snapshot is usable, otherwise a stable
+ * reason string for the diagnostic. The snapshot must describe the same
+ * player as the resolution event and carry a schema-valid side/prediction
+ * and a nonnegative wager — defaults are never substituted for a missing or
+ * malformed on-chain game.
+ */
+const validateSnapshot = (game, snapshot, player) => {
+  if (!snapshot || typeof snapshot !== 'object') {
+    return 'snapshot is not a game object';
+  }
+  if (snapshot.player !== player) {
+    return 'snapshot player does not match the event player';
+  }
+  if (!isNonNegativeAmount(snapshot.wager)) {
+    return 'snapshot wager is missing or not a nonnegative amount';
+  }
+  if (!game.isValidSnapshotSide(snapshot)) {
+    return 'snapshot side/prediction is missing or out of range';
+  }
+  return null;
+};
+
 const loadCursor = async (db, name) => {
   const row = await db('worker_cursors').where({ name }).first();
   return row ? row.cursor : null;
 };
 
-const saveCursor = async (database, name, cursor) => {
-  await database('worker_cursors')
-    .insert({ name, cursor, updated_at: database.fn.now() })
-    .onConflict('name')
-    .merge({ cursor, updated_at: database.fn.now() });
+const advanceCursor = async (db, name, expected, cursor) => {
+  if (expected === null) {
+    const inserted = await db('worker_cursors')
+      .insert({ name, cursor, updated_at: db.fn.now() })
+      .onConflict('name')
+      .ignore()
+      .returning('name');
+    return inserted.length !== 0;
+  }
+  const updated = await db('worker_cursors')
+    .where({ name, cursor: expected })
+    .update({ cursor, updated_at: db.fn.now() });
+  return updated !== 0;
 };
 
 /**
@@ -167,10 +220,19 @@ const createIndexer = (options = {}) => {
   const UserModel = options.UserModel || require('../models/User.model');
   const QuestModel = options.QuestModel || require('../models/Quest.model');
   // Each configured contract is indexed against its own event definition.
-  const games = config.games.map((game) => ({
-    ...game,
-    ...GAME_DEFINITIONS[game.gameType],
-  }));
+  // Deployments sharing a database must set a distinct INDEXER_DEPLOYMENT_ID.
+  // An unset id retains the cursor names used by existing installations.
+  const deploymentId = options.deploymentId ?? process.env.INDEXER_DEPLOYMENT_ID;
+  const games = config.games.map((game) => {
+    const definition = GAME_DEFINITIONS[game.gameType];
+    const cursorName = deploymentId
+      ? 'idx:' +
+        createHash('sha256')
+          .update(JSON.stringify([deploymentId, game.gameType, game.contractId]))
+          .digest('base64url')
+      : definition.cursorName;
+    return { ...game, ...definition, cursorName };
+  });
 
   const findUserId = async (walletAddress, trx) => {
     if (trx) {
@@ -237,10 +299,23 @@ const createIndexer = (options = {}) => {
     if (!existing) {
       // Placement predates the indexer's start ledger: read the game from the
       // contract instead of guessing. The placing transaction is unknown, so
-      // tx_hash stays null.
+      // tx_hash stays null. The snapshot must describe this exact game —
+      // same player, schema-valid side and a real nonnegative wager — before
+      // any resolution data is applied (#1724). A malformed snapshot throws,
+      // which rolls the event's transaction back so the cursor does not
+      // advance past it.
       const snapshot = await soroban.simulate(game.contractId, game.snapshotMethod, [
         StellarSdk.nativeToScVal(BigInt(gameId), { type: 'u64' }),
       ]);
+      const invalidReason = validateSnapshot(game, snapshot, player);
+      if (invalidReason) {
+        const error = new Error(
+          `Cannot reconstruct ${game.gameType} game ${gameId} from ${game.snapshotMethod}: ` +
+            invalidReason
+        );
+        error.code = 'INDEXER_INVALID_SNAPSHOT';
+        throw error;
+      }
       await GameModel.insertChainGame(
         placedRow(game, {
           gameId,
@@ -311,18 +386,22 @@ const createIndexer = (options = {}) => {
 
     const { events, cursor: nextCursor } = await soroban.getEvents(query);
     let handled = 0;
+    let expected = cursor;
     for (const event of events) {
       // One event is one atomic unit: its game write, quest credit and cursor
       // advance either all commit or all roll back. A crash at any boundary
       // replays the event and yields exactly one credit (#1580).
-      await db.transaction(async (trx) => {
+      const advanced = await db.transaction(async (trx) => {
+        if (!(await advanceCursor(trx, game.cursorName, expected, event.id))) return false;
         await handleEvent(game, event, trx);
-        await saveCursor(trx, game.cursorName, event.id);
+        return true;
       });
+      if (!advanced) return handled;
+      expected = event.id;
       handled += 1;
     }
     if (nextCursor) {
-      await saveCursor(db, game.cursorName, nextCursor);
+      await advanceCursor(db, game.cursorName, expected, nextCursor);
     }
     return handled;
   };
@@ -330,22 +409,59 @@ const createIndexer = (options = {}) => {
   /**
    * Polls every configured game. Each game keeps its own cursor, so a backlog
    * on one never blocks the other and their game ids never collide (#1579).
+   * Streams are failure-isolated (#1722): one game's RPC or data failure is
+   * logged and reported, but every other configured game is still polled.
+   * After all streams ran, any failure is rethrown so the cycle is never
+   * reported as a clean success and data-write failures are not swallowed.
    *
    * @returns {Promise<number>} number of events handled across all games
    */
   const processEvents = async () => {
     let handled = 0;
+    const failures = [];
     for (const game of games) {
-      handled += await processGameEvents(game);
+      try {
+        handled += await processGameEvents(game);
+      } catch (err) {
+        failures.push({ game, err });
+        logger.error('Indexer stream failed; continuing with remaining games', {
+          gameType: game.gameType,
+          contractId: game.contractId,
+          cursorName: game.cursorName,
+          error: err.message,
+          code: err.code,
+        });
+      }
+    }
+    if (failures.length === 1) {
+      throw failures[0].err;
+    }
+    if (failures.length > 1) {
+      const error = new Error(
+        `Indexer stream failures: ${failures
+          .map((f) => `${f.game.gameType}: ${f.err.message}`)
+          .join('; ')}`
+      );
+      error.code = failures[0].err.code || 'INDEXER_STREAM_FAILURE';
+      error.failures = failures.map((f) => ({
+        gameType: f.game.gameType,
+        contractId: f.game.contractId,
+        code: f.err.code,
+      }));
+      throw error;
     }
     return handled;
   };
 
   const runCycle = async () => {
+    const healthService = require('./health.service');
+    healthService.recordWorkerCycleAttempt('indexer');
     try {
       await processEvents();
+      healthService.recordWorkerCycleSuccess('indexer');
     } catch (err) {
       logger.error('Indexer event processing failed', { error: err.message, code: err.code });
+      healthService.recordWorkerCycleFailure('indexer', err);
     }
   };
 
@@ -364,8 +480,7 @@ const startIndexerWorker = (options = {}) => {
   const pollIntervalMs =
     Number(options.pollIntervalMs || process.env.INDEXER_POLL_INTERVAL_MS) ||
     DEFAULT_POLL_INTERVAL_MS;
-  const shutdownDeadlineMs =
-    Number(options.shutdownDeadlineMs) || DEFAULT_SHUTDOWN_DEADLINE_MS;
+  const shutdownDeadlineMs = Number(options.shutdownDeadlineMs) || DEFAULT_SHUTDOWN_DEADLINE_MS;
 
   let stopped = false;
   let timer = null;

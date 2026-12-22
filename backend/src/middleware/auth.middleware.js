@@ -3,6 +3,40 @@
  */
 const jwt = require('jsonwebtoken');
 const logger = require('../utils/logger');
+const { getJwtIssuer, getJwtAudience } = require('../services/auth.service');
+
+const JWT_ALGORITHMS = ['HS256'];
+
+const jwtVerifyOptions = () => ({
+  algorithms: JWT_ALGORITHMS,
+  issuer: getJwtIssuer(),
+  audience: getJwtAudience(),
+});
+
+/**
+ * Required identity claims must be present and well-typed before req.user is
+ * attached. Missing or malformed identity is rejected, never coerced.
+ */
+const isValidIdentityClaim = (decoded) => {
+  if (!decoded || typeof decoded !== 'object') {
+    return false;
+  }
+  const { id, walletAddress, address } = decoded;
+  if (id == null || (typeof id !== 'number' && typeof id !== 'string')) {
+    return false;
+  }
+  if (typeof id === 'string' && id.length === 0) {
+    return false;
+  }
+  if (walletAddress != null && typeof walletAddress !== 'string') {
+    return false;
+  }
+  if (address != null && typeof address !== 'string') {
+    return false;
+  }
+  const wallet = walletAddress ?? address;
+  return typeof wallet === 'string' && wallet.length > 0;
+};
 
 const authMiddleware = (req, res, next) => {
   const authorization = req.headers.authorization;
@@ -36,9 +70,14 @@ const authMiddleware = (req, res, next) => {
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
-      algorithms: ['HS256'],
-    });
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, jwtVerifyOptions());
+    if (!isValidIdentityClaim(decoded)) {
+      logger.warn(`Invalid JWT identity claims from ${req.ip}`);
+      return res.status(401).json({
+        code: 'AUTH_TOKEN_INVALID',
+        message: 'Invalid token',
+      });
+    }
     req.user = decoded;
     next();
   } catch (error) {
@@ -54,7 +93,8 @@ const authMiddleware = (req, res, next) => {
  * Authenticates when credentials are present but never rejects an anonymous
  * request. Used on public profile reads where an owner may optionally send a
  * token to unlock linked-account detail, while everyone else gets the public
- * allowlist.
+ * allowlist. Applies the same issuer/audience and identity-claim policy as
+ * mandatory authentication.
  */
 const optionalAuthMiddleware = (req, _res, next) => {
   const authorization = req.headers.authorization;
@@ -70,7 +110,10 @@ const optionalAuthMiddleware = (req, _res, next) => {
   }
 
   try {
-    req.user = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, jwtVerifyOptions());
+    if (isValidIdentityClaim(decoded)) {
+      req.user = decoded;
+    }
   } catch {
     // A malformed or expired token on a public route is treated as anonymous.
     req.user = null;
@@ -80,3 +123,4 @@ const optionalAuthMiddleware = (req, _res, next) => {
 
 module.exports = authMiddleware;
 module.exports.optionalAuth = optionalAuthMiddleware;
+module.exports.isValidIdentityClaim = isValidIdentityClaim;

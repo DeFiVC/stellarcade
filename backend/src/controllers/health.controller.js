@@ -14,6 +14,21 @@ const getDeepHealth = async (req, res, next) => {
   }
 };
 
+/**
+ * Explicit readiness: dependency connectivity and worker progress are
+ * reported separately. Liveness (`/health`) is unchanged.
+ */
+const getReadiness = async (req, res, next) => {
+  try {
+    const result = await healthService.readinessCheck();
+    res.set('Cache-Control', 'no-store');
+    res.status(result.ready ? 200 : 503).json(result);
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   getDeepHealth,
+  getReadiness,
 };

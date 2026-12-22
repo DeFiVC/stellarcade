@@ -14,6 +14,10 @@ const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const CHALLENGE_TTL_SECONDS = Math.ceil(CHALLENGE_TTL_MS / 1000);
 const CHALLENGE_KEY_PREFIX = 'auth:login-challenge:';
 const JWT_EXPIRES_IN = '7d';
+const DEFAULT_JWT_ISSUER = 'stellarcade';
+const DEFAULT_JWT_AUDIENCE = 'stellarcade-api';
+const DEFAULT_CHALLENGE_ORIGIN = 'http://localhost:3000';
+const DEFAULT_CHALLENGE_NETWORK = 'testnet';
 
 class ChallengeNotFoundError extends Error {
   constructor() {
@@ -30,6 +34,17 @@ class ChallengeExpiredError extends Error {
     this.name = 'ChallengeExpiredError';
     this.statusCode = 400;
     this.code = 'CHALLENGE_EXPIRED';
+  }
+}
+
+class ChallengeContextError extends Error {
+  constructor() {
+    super(
+      'Login challenge does not match this deployment (origin, network, or address). Request a new one.'
+    );
+    this.name = 'ChallengeContextError';
+    this.statusCode = 400;
+    this.code = 'CHALLENGE_CONTEXT_MISMATCH';
   }
 }
 
@@ -84,22 +99,119 @@ function challengeKey(address) {
   return `${CHALLENGE_KEY_PREFIX}${address}`;
 }
 
+function getJwtIssuer() {
+  return process.env.JWT_ISSUER || DEFAULT_JWT_ISSUER;
+}
+
+function getJwtAudience() {
+  return process.env.JWT_AUDIENCE || DEFAULT_JWT_AUDIENCE;
+}
+
+/** Canonical origin the signed challenge is bound to. */
+function getChallengeOrigin() {
+  const configured = process.env.AUTH_CHALLENGE_ORIGIN;
+  if (configured) {
+    return configured.replace(/\/$/, '');
+  }
+  const cors = process.env.CORS_ORIGINS;
+  if (cors) {
+    const first = cors.split(',')[0].trim();
+    if (first) {
+      return first.replace(/\/$/, '');
+    }
+  }
+  return DEFAULT_CHALLENGE_ORIGIN;
+}
+
+/** Network identity the signed challenge is bound to. */
+function getChallengeNetwork() {
+  return (
+    process.env.AUTH_CHALLENGE_NETWORK || process.env.STELLAR_NETWORK || DEFAULT_CHALLENGE_NETWORK
+  );
+}
+
+/**
+ * Domain-separated challenge text. Every field the wallet is asked to
+ * authorize is visible in the prompt, and verification re-checks the same
+ * fields against this deployment.
+ */
+function buildChallengeMessage({ address, origin, network, issuedAt, expiresAt, nonce }) {
+  return [
+    'Sign in to StellarCade',
+    '',
+    `Origin: ${origin}`,
+    `Network: ${network}`,
+    `Address: ${address}`,
+    `Issued: ${new Date(issuedAt).toISOString()}`,
+    `Expires: ${new Date(expiresAt).toISOString()}`,
+    '',
+    `Nonce: ${nonce}`,
+  ].join('\n');
+}
+
+function parseChallengeRecord(raw) {
+  let record;
+  try {
+    record = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!record || typeof record.challenge !== 'string') {
+    return null;
+  }
+  return record;
+}
+
+function assertChallengeContext(record, address) {
+  const expectedOrigin = getChallengeOrigin();
+  const expectedNetwork = getChallengeNetwork();
+  if (
+    record.origin !== expectedOrigin ||
+    record.network !== expectedNetwork ||
+    record.address !== address
+  ) {
+    throw new ChallengeContextError();
+  }
+}
+
 const authService = {
   /** Store a short-lived challenge in the shared Redis instance. */
   async createChallenge(address, now = Date.now()) {
     assertValidAddress(address);
 
-    const challenge = `Sign in to StellarCade\n\nNonce: ${randomBytes(16).toString('hex')}`;
-    const record = { challenge, expiresAt: now + CHALLENGE_TTL_MS };
+    const origin = getChallengeOrigin();
+    const network = getChallengeNetwork();
+    const issuedAt = now;
+    const expiresAt = now + CHALLENGE_TTL_MS;
+    const nonce = randomBytes(16).toString('hex');
+    const challenge = buildChallengeMessage({
+      address,
+      origin,
+      network,
+      issuedAt,
+      expiresAt,
+      nonce,
+    });
+    const record = {
+      id: randomBytes(16).toString('hex'),
+      challenge,
+      address,
+      origin,
+      network,
+      issuedAt,
+      expiresAt,
+      nonce,
+    };
     await client.setEx(challengeKey(address), CHALLENGE_TTL_SECONDS, JSON.stringify(record));
     return challenge;
   },
 
   /**
-   * Atomically consume the pending challenge for `address`, then verify the
-   * signature. Consuming before verification means a bad signature cannot be
-   * replayed, and two concurrent requests can never both verify the same
-   * challenge, even on different backend instances.
+   * Verify the signature against the fetched challenge, then atomically
+   * consume that exact challenge only after successful verification. An
+   * invalid signature leaves the pending challenge usable, and a challenge
+   * replaced mid-verification is never deleted by the older verifier.
+   * Two concurrent valid verifications of the same record yield one success.
    *
    * Throws on any failure; callers let that propagate to error middleware.
    */
@@ -110,24 +222,20 @@ const authService = {
       throw new InvalidSignatureError();
     }
 
-    const raw = await client.getDel(challengeKey(address));
+    const key = challengeKey(address);
+    const raw = await client.get(key);
     if (!raw) {
       throw new ChallengeNotFoundError();
     }
 
-    let record;
-    try {
-      record = JSON.parse(raw);
-    } catch {
-      throw new ChallengeNotFoundError();
-    }
-
-    if (!record || typeof record.challenge !== 'string') {
+    const record = parseChallengeRecord(raw);
+    if (!record) {
       throw new ChallengeNotFoundError();
     }
     if (now >= record.expiresAt) {
       throw new ChallengeExpiredError();
     }
+    assertChallengeContext(record, address);
 
     let valid = false;
     try {
@@ -140,6 +248,24 @@ const authService = {
 
     if (!valid) {
       throw new InvalidSignatureError();
+    }
+
+    const consumedRaw = await client.getDel(key);
+    if (!consumedRaw) {
+      // Another verifier already consumed this exact challenge.
+      throw new ChallengeNotFoundError();
+    }
+
+    const consumed = parseChallengeRecord(consumedRaw);
+    if (!consumed || consumed.id !== record.id) {
+      // A replacement challenge was written after we fetched the verified
+      // record. Put it back; the verifier of the older record must not
+      // delete the replacement.
+      const remainingMs =
+        consumed && typeof consumed.expiresAt === 'number' ? consumed.expiresAt - now : CHALLENGE_TTL_MS;
+      const remainingSeconds = Math.max(1, Math.ceil(remainingMs / 1000));
+      await client.setEx(key, remainingSeconds, consumedRaw);
+      throw new ChallengeNotFoundError();
     }
   },
 
@@ -155,7 +281,12 @@ const authService = {
     return jwt.sign(
       { id: user.id, walletAddress: user.wallet_address, address: user.wallet_address },
       process.env.JWT_SECRET,
-      { algorithm: 'HS256', expiresIn: JWT_EXPIRES_IN }
+      {
+        algorithm: 'HS256',
+        expiresIn: JWT_EXPIRES_IN,
+        issuer: getJwtIssuer(),
+        audience: getJwtAudience(),
+      }
     );
   },
 };
@@ -164,7 +295,12 @@ module.exports = {
   authService,
   ChallengeNotFoundError,
   ChallengeExpiredError,
+  ChallengeContextError,
   InvalidAddressError,
   InvalidSignatureError,
   AuthNotConfiguredError,
+  getJwtIssuer,
+  getJwtAudience,
+  getChallengeOrigin,
+  getChallengeNetwork,
 };

@@ -12,6 +12,8 @@ export interface HealthReport {
   latencySpike: boolean;
   stalled: boolean;
   error: string | null;
+  /** Set when the report is unhealthy because the ledger result was unusable. */
+  errorCode?: 'INVALID_LEDGER_SEQUENCE';
 }
 
 interface JsonRpcResponse {
@@ -26,6 +28,18 @@ const LATENCY_SPIKE_MS = 1_000;
 const MAX_HISTORY = 100;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 
+/**
+ * A ledger sequence must be a nonnegative safe integer, given either as a
+ * number or as a string of decimal digits. Anything else is `null`.
+ */
+function parseLedgerSequence(value: unknown): number | null {
+  const parsed =
+    typeof value === 'number' ? value
+    : typeof value === 'string' && /^\d+$/.test(value) ? Number(value)
+    : NaN;
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
 export class HealthChecker {
   private rpcUrl: string;
   private intervalSec: number;
@@ -33,8 +47,11 @@ export class HealthChecker {
   private requestTimeoutMs: number;
   private intervalHandle: ReturnType<typeof setInterval> | null = null;
   private running = false;
+  private stopping = false;
   /** The currently executing check, used to prevent overlapping polls. */
   private inFlight: Promise<void> | null = null;
+  private stopPromise: Promise<void> | null = null;
+  private activeRequests: Set<http.ClientRequest> = new Set();
   private requestId = 0;
   private lastLedgerSequence: number | null = null;
   private lastLedgerTimestamp: number | null = null;
@@ -53,30 +70,76 @@ export class HealthChecker {
   }
 
   start(): void {
-    if (this.running) {
+    if (this.running || this.stopping) {
       return;
     }
     this.running = true;
     this.triggerCheck();
-    this.intervalHandle = setInterval(() => this.triggerCheck(), this.intervalSec * 1000);
+    if (!this.stopping) {
+      this.intervalHandle = setInterval(() => this.triggerCheck(), this.intervalSec * 1000);
+    }
   }
 
-  async stop(): Promise<void> {
+  stop(deadlineMs?: number): Promise<void> {
+    if (this.stopPromise) {
+      return this.stopPromise;
+    }
+
+    this.stopping = true;
+    this.running = false;
     if (this.intervalHandle) {
       clearInterval(this.intervalHandle);
       this.intervalHandle = null;
     }
-    this.running = false;
-    // Bounded stop: let an already-running check finish so its report and
-    // alerts are not lost, and so no timer survives the shutdown.
-    if (this.inFlight) {
-      await this.inFlight;
+
+    const inFlight = this.inFlight;
+    if (!inFlight) {
+      this.stopping = false;
+      this.stopPromise = null;
+      return Promise.resolve();
     }
+
+    this.stopPromise = (async () => {
+      try {
+        if (deadlineMs !== undefined && Number.isFinite(deadlineMs) && deadlineMs >= 0) {
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          try {
+            await Promise.race([
+              inFlight,
+              new Promise<void>((resolve) => {
+                timer = setTimeout(() => {
+                  this.abortActiveRequests();
+                  resolve();
+                }, deadlineMs);
+              }),
+            ]);
+          } finally {
+            if (timer !== null) {
+              clearTimeout(timer);
+            }
+          }
+        } else {
+          await inFlight;
+        }
+      } finally {
+        this.stopping = false;
+        this.stopPromise = null;
+      }
+    })();
+
+    return this.stopPromise;
   }
 
-  /** Fire a check unless one is already running. Keeps polls non-overlapping. */
+  private abortActiveRequests(): void {
+    for (const req of this.activeRequests) {
+      req.destroy(new Error('Shutdown deadline exceeded'));
+    }
+    this.activeRequests.clear();
+  }
+
+  /** Fire a check unless one is already running or shutdown has started. */
   private triggerCheck(): void {
-    if (this.inFlight) {
+    if (!this.running || this.stopping || this.inFlight) {
       return;
     }
     const check = this.runCheck()
@@ -112,6 +175,7 @@ export class HealthChecker {
     let latencySpike = false;
     let stalled = false;
     let error: string | null = null;
+    let errorCode: HealthReport['errorCode'];
 
     try {
       const healthResult = await this.rpcPost('getHealth');
@@ -134,11 +198,11 @@ export class HealthChecker {
         this.alerter.recordLatencySpike(latencyMs);
       }
 
-      const sequence = ledgerResult.sequence;
-      if (typeof sequence === 'number' && Number.isFinite(sequence)) {
-        ledgerSequence = sequence;
-      } else if (typeof sequence === 'string' && sequence.trim() !== '' && Number.isFinite(Number(sequence))) {
-        ledgerSequence = Number(sequence);
+      ledgerSequence = parseLedgerSequence(ledgerResult.sequence);
+      if (ledgerSequence === null) {
+        healthy = false;
+        errorCode = 'INVALID_LEDGER_SEQUENCE';
+        error ??= 'Ledger check failed: missing or invalid ledger sequence';
       }
 
       if (ledgerSequence !== null) {
@@ -177,6 +241,7 @@ export class HealthChecker {
       latencySpike,
       stalled,
       error,
+      errorCode,
     };
   }
 
@@ -218,15 +283,26 @@ export class HealthChecker {
           const statusCode = res.statusCode ?? 0;
           if (statusCode < 200 || statusCode >= 300) {
             res.resume();
+            this.activeRequests.delete(req);
             reject(new Error(`RPC HTTP error: ${statusCode}`));
             return;
           }
+
+          // A response cut off part way never emits 'end', so settle it here
+          // or the probe would hang and block every later poll.
+          const fail = () => {
+            this.activeRequests.delete(req);
+            reject(new Error('RPC response aborted'));
+          };
+          res.on('aborted', fail);
+          res.on('error', fail);
 
           let data = '';
           res.on('data', (chunk: Buffer) => {
             data += chunk.toString();
           });
           res.on('end', () => {
+            this.activeRequests.delete(req);
             let parsed: unknown;
             try {
               parsed = JSON.parse(data);
@@ -243,9 +319,17 @@ export class HealthChecker {
         },
       );
 
-      req.on('error', (err) => reject(err));
+      this.activeRequests.add(req);
+      req.on('close', () => {
+        this.activeRequests.delete(req);
+      });
+      req.on('error', (err) => {
+        this.activeRequests.delete(req);
+        reject(err);
+      });
       req.on('timeout', () => {
         req.destroy();
+        this.activeRequests.delete(req);
         reject(new Error('Request timed out'));
       });
       req.write(payload);

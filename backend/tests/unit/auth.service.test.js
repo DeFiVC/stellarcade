@@ -14,6 +14,7 @@ jest.mock('../../src/config/redis', () => ({
       mockStore.set(key, value);
       return 'OK';
     }),
+    get: jest.fn(async (key) => mockStore.get(key) ?? null),
     getDel: jest.fn(async (key) => {
       const value = mockStore.get(key) ?? null;
       mockStore.delete(key);
@@ -80,15 +81,17 @@ describe('authService.createChallenge / verifySignature', () => {
     );
   });
 
-  test('consumes a challenge even when the signature is invalid', async () => {
-    const address = Keypair.random().publicKey();
+  test('leaves a valid challenge in place after an invalid signature', async () => {
+    const keypair = Keypair.random();
+    const address = keypair.publicKey();
     await authService.createChallenge(address);
 
     await expect(authService.verifySignature(address, 'bm90LWEtc2ln')).rejects.toThrow(
       InvalidSignatureError
     );
+    // The pending challenge is preserved so the legitimate owner can still sign.
     await expect(authService.verifySignature(address, 'bm90LWEtc2ln')).rejects.toThrow(
-      ChallengeNotFoundError
+      InvalidSignatureError
     );
   });
 

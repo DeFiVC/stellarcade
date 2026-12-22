@@ -1,3 +1,9 @@
+import { TextDecoder } from 'util';
+
+// Fatal mode: throw on malformed bytes instead of substituting U+FFFD.
+// ignoreBOM keeps a leading BOM in the string, as the previous decoding did.
+const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 export type SorobanType =
   | { kind: 'val' }
   | { kind: 'bool' }
@@ -193,7 +199,12 @@ class XdrReader {
   readString(): string {
     const len = this.readU32();
     this.require(len, 'string bytes');
-    const str = this.buffer.subarray(this.offset, this.offset + len).toString('utf8');
+    let str: string;
+    try {
+      str = UTF8.decode(this.buffer.subarray(this.offset, this.offset + len));
+    } catch {
+      throw new XdrDecodeError(`Invalid ${this.label}: malformed UTF-8 in string`);
+    }
     const padding = (4 - (len % 4)) % 4;
     this.require(padding, 'string padding');
     for (let i = 0; i < padding; i++) {

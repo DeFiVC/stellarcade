@@ -43,6 +43,8 @@ const savedJwtSecret = process.env.JWT_SECRET;
 const authHeader = (wallet = 'GAG2RBIWVIWBZAL6LOBLIL5WXO3OPWMD7I2SAJTCOEWE3VPGIEXUZWN7') =>
   `Bearer ${jwt.sign({ id: 1, walletAddress: wallet, address: wallet }, JWT_SECRET, {
     algorithm: 'HS256',
+    issuer: 'stellarcade',
+    audience: 'stellarcade-api',
   })}`;
 
 beforeAll(() => {
@@ -469,7 +471,11 @@ describe('profile write ownership (#1552)', () => {
   );
 
   test('rejects a valid token that carries no wallet identity', async () => {
-    const token = jwt.sign({ id: 1 }, JWT_SECRET, { algorithm: 'HS256' });
+    const token = jwt.sign({ id: 1 }, JWT_SECRET, {
+      algorithm: 'HS256',
+      issuer: 'stellarcade',
+      audience: 'stellarcade-api',
+    });
 
     const res = await request(app)
       .post('/users/update')
@@ -480,7 +486,7 @@ describe('profile write ownership (#1552)', () => {
       });
 
     expect(res.status).toBe(401);
-    expect(res.body.error.code).toBe('UNAUTHENTICATED');
+    expect(res.body.code).toBe('AUTH_TOKEN_INVALID');
     expect(User.updateByWallet).not.toHaveBeenCalled();
   });
 

@@ -20,6 +20,7 @@ const RNG_ID = StellarSdk.StrKey.encodeContract(Buffer.alloc(32, 1));
 const COIN_FLIP_ID = StellarSdk.StrKey.encodeContract(Buffer.alloc(32, 2));
 const DICE_ROLL_ID = StellarSdk.StrKey.encodeContract(Buffer.alloc(32, 4));
 const OTHER_GAME_ID = StellarSdk.StrKey.encodeContract(Buffer.alloc(32, 3));
+const DEPLOYMENT_ID = 'test-deployment';
 
 const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest();
 
@@ -52,10 +53,11 @@ const randomRequestedEvent = ({ id, requestId, caller, commitment }) => ({
   ]),
 });
 
-const storeSeed = async () => {
+const storeSeed = async (deploymentId = DEPLOYMENT_ID) => {
   const seed = crypto.randomBytes(32);
   const commitment = sha256(seed);
   await db('oracle_seeds').insert({
+    deployment_id: deploymentId,
     seed: seed.toString('hex'),
     commitment: commitment.toString('hex'),
     status: 'committed',
@@ -91,6 +93,7 @@ const makeOracle = (soroban, options = {}) =>
     coinFlipContractId: COIN_FLIP_ID,
     diceRollContractId: DICE_ROLL_ID,
     minQueue: 20,
+    deploymentId: DEPLOYMENT_ID,
     ...options,
   });
 
@@ -101,8 +104,8 @@ beforeAll(async () => {
 beforeEach(async () => {
   jest.clearAllMocks();
   await db('oracle_seeds').del();
-  await db('worker_cursors').del();
-  await db('worker_leases').del();
+  await db('oracle_cursors').del();
+  await db('oracle_leases').del();
 });
 
 afterAll(async () => {
@@ -129,8 +132,9 @@ describe('oracle worker — fulfilment', () => {
     expect(fulfils).toHaveLength(1);
     expect(fulfils[0].contractId).toBe(RNG_ID);
     expect(fulfils[0].args[0]).toBe(ORACLE.publicKey());
-    expect(fulfils[0].args[1]).toBe(42n);
-    expect(Buffer.from(fulfils[0].args[2]).equals(seed)).toBe(true);
+    expect(fulfils[0].args[1]).toBe(COIN_FLIP_ID);
+    expect(fulfils[0].args[2]).toBe(42n);
+    expect(Buffer.from(fulfils[0].args[3]).equals(seed)).toBe(true);
 
     const resolves = invokeCalls(soroban, 'resolve_bet');
     expect(resolves).toEqual([{ contractId: COIN_FLIP_ID, args: [42n] }]);
@@ -214,7 +218,7 @@ describe('oracle worker — fulfilment', () => {
       .where({ commitment: commitment.toString('hex') })
       .first();
     expect(row.status).toBe('revealed');
-    expect(await db('worker_cursors').where({ name: 'oracle' }).first()).toMatchObject({
+    expect(await db('oracle_cursors').where({ name: 'oracle' }).first()).toMatchObject({
       cursor: 'ev-1',
     });
   });
@@ -242,7 +246,7 @@ describe('oracle worker — fulfilment', () => {
     const oracle = makeOracle(soroban);
     await oracle.runCycle();
 
-    expect(await db('worker_cursors').where({ name: 'oracle' }).first()).toBeUndefined();
+    expect(await db('oracle_cursors').where({ name: 'oracle' }).first()).toBeUndefined();
     const row = await db('oracle_seeds')
       .where({ commitment: commitment.toString('hex') })
       .first();
@@ -273,7 +277,7 @@ describe('oracle worker — fulfilment', () => {
     await makeOracle(soroban).processRequests();
 
     const fulfils = invokeCalls(soroban, 'fulfill_random');
-    expect(fulfils.map((c) => c.args[1])).toEqual([1n]);
+    expect(fulfils.map((c) => c.args[2])).toEqual([1n]);
   });
 });
 
@@ -306,7 +310,7 @@ describe('oracle worker — restart', () => {
     expect(query.cursor).toBe('ev-1');
     expect(query.startLedger).toBeUndefined();
     expect(after.getLatestLedger).not.toHaveBeenCalled();
-    expect(invokeCalls(after, 'fulfill_random').map((c) => c.args[1])).toEqual([2n]);
+    expect(invokeCalls(after, 'fulfill_random').map((c) => c.args[2])).toEqual([2n]);
   });
 
   test('replaying an already revealed request does not fulfil it again', async () => {
@@ -322,7 +326,7 @@ describe('oracle worker — restart', () => {
     ).processRequests();
 
     // Crash before the cursor was saved: the same event is delivered again.
-    await db('worker_cursors').del();
+    await db('oracle_cursors').del();
     const replay = makeSoroban({ pages: [{ events: [event], cursor: 'ev-1' }] });
     await makeOracle(replay).processRequests();
 
@@ -377,7 +381,7 @@ describe('oracle worker — execution lease (#1578)', () => {
     expect(sorobanB.simulate).not.toHaveBeenCalled();
     expect(sorobanB.getEvents).not.toHaveBeenCalled();
 
-    const lease = await db('worker_leases').where({ name: 'oracle' }).first();
+    const lease = await db('oracle_leases').where({ name: 'oracle' }).first();
     expect(lease.owner).toBe('worker-a');
   });
 
@@ -386,7 +390,7 @@ describe('oracle worker — execution lease (#1578)', () => {
     await expect(a.runCycle()).resolves.toBe(true);
 
     // Simulate the first instance crashing: its lease is now in the past.
-    await db('worker_leases')
+    await db('oracle_leases')
       .where({ name: 'oracle' })
       .update({ expires_at: Date.now() - 1000 });
 
@@ -394,7 +398,7 @@ describe('oracle worker — execution lease (#1578)', () => {
     const b = makeOracle(sorobanB, { leaseOwner: 'worker-b' });
     await expect(b.runCycle()).resolves.toBe(true);
 
-    const lease = await db('worker_leases').where({ name: 'oracle' }).first();
+    const lease = await db('oracle_leases').where({ name: 'oracle' }).first();
     expect(lease.owner).toBe('worker-b');
   });
 
@@ -407,10 +411,10 @@ describe('oracle worker — execution lease (#1578)', () => {
 
     // Push the stored expiry close to now; a renewal must move it out again.
     const near = Date.now() + 1000;
-    await db('worker_leases').where({ name: 'oracle' }).update({ expires_at: near });
+    await db('oracle_leases').where({ name: 'oracle' }).update({ expires_at: near });
 
     await expect(a.runCycle()).resolves.toBe(true);
-    const lease = await db('worker_leases').where({ name: 'oracle' }).first();
+    const lease = await db('oracle_leases').where({ name: 'oracle' }).first();
     expect(lease.owner).toBe('worker-a');
     expect(Number(lease.expires_at)).toBeGreaterThan(near);
   });
@@ -422,7 +426,7 @@ describe('oracle worker — execution lease (#1578)', () => {
     const results = await Promise.all([a.acquireLease(), b.acquireLease()]);
     expect(results.filter(Boolean)).toHaveLength(1);
 
-    const lease = await db('worker_leases').where({ name: 'oracle' }).first();
+    const lease = await db('oracle_leases').where({ name: 'oracle' }).first();
     expect(['worker-a', 'worker-b']).toContain(lease.owner);
   });
 

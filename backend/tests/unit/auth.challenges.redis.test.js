@@ -14,6 +14,7 @@ function redisMock() {
         mockStore.set(key, value);
         return 'OK';
       }),
+      get: jest.fn(async (key) => mockStore.get(key) ?? null),
       getDel: jest.fn(async (key) => {
         const value = mockStore.get(key) ?? null;
         mockStore.delete(key);
