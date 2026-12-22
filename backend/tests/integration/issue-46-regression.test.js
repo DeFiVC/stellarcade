@@ -42,6 +42,7 @@ describe('GET /tournaments pagination regression (#46)', () => {
 
   afterAll(async () => {
     await db.schema.dropTableIfExists('tournaments');
+    await db.destroy();
   });
 
   test('walks a large equal-timestamp catalog in stable bounded pages and keeps prize strings exact', async () => {
