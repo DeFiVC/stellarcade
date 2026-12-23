@@ -204,6 +204,26 @@ with non-alphanumeric characters removed. `Authorization`, `authorization`,
 `[REDACTED]`, including inside nested objects and arrays. Non-sensitive keys
 are preserved.
 
+### Contract WASM artifact validation
+
+The deployment utility resolves the repository root relative to its own source,
+so artifact checks do not depend on the process working directory. It expects
+Soroban builds at
+`contracts/target/wasm32v1-none/release/`, with Cargo package output names:
+`stellarcade_prize_pool.wasm`, `stellarcade_random_generator.wasm`, and
+`stellarcade_coin_flip.wasm`. The default aliases `prize_pool`, `rng`, and
+`coin_flip` map to those package names. Other valid lowercase package names are
+converted from hyphens to underscores for the `.wasm` filename.
+
+`checkArtifacts` requires a non-empty array of lowercase alphanumeric names
+separated by single hyphens or underscores. A non-array or invalid name throws
+`TypeError`; an empty array throws `RangeError`. Each result has a
+`status` of `present`, `wrong_target`, or `missing`. Artifacts found only in a
+legacy `wasm32-unknown-unknown` directory do not pass validation and include
+`wrongTargetPath`; rebuild them for `wasm32v1-none`. Validation report summaries
+list absent artifacts in `missingArtifacts` and legacy-target artifacts
+separately in `wrongTargetArtifacts`.
+
 ## 🐳 Docker
 
 Run the backend in Docker:
