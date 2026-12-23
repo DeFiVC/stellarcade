@@ -44,10 +44,10 @@ result whenever membership or test attributes change;
 | `achievement-badge` | member | 24 |
 | `achievements` | member | 9 |
 | `affiliate-ledger` | member | 6 |
-| `ai-generated-game` | member | 5 |
+| `ai-generated-game` | member | 8 |
 | `anti-cheat-bounties` | member | 19 |
 | `arena-ladder` | member | 13 |
-| `arena-passes` | member | 10 |
+| `arena-passes` | member | 12 |
 | `arena-sessions` | member | 10 |
 | `asset-escrow-v3` | member | 15 |
 | `attendance-pass` | member | 12 |
@@ -61,7 +61,7 @@ result whenever membership or test attributes change;
 | `challenge-ladder` | member | 7 |
 | `clan-seasons` | member | 11 |
 | `coin-flip` | member | 44 |
-| `color-prediction` | member | 28 |
+| `color-prediction` | member | 29 |
 | `combo-rewards` | member | 6 |
 | `comprehensive-test-suite` | member | 8 |
 | `contract-address-registry` | member | 26 |
@@ -99,7 +99,7 @@ result whenever membership or test attributes change;
 | `fee-management` | member | 26 |
 | `fee-shield` | member | 4 |
 | `gas-optimization-analysis` | member | 2 |
-| `governance` | member | 29 |
+| `governance` | member | 30 |
 | `governance-token` | member | 13 |
 | `grant-ledger` | member | 9 |
 | `guild-progress` | excluded | 17 |
@@ -124,7 +124,7 @@ result whenever membership or test attributes change;
 | `mission-pass` | member | 8 |
 | `multiplayer-room` | member | 11 |
 | `nft-reward` | member | 8 |
-| `number-guess` | member | 24 |
+| `number-guess` | member | 26 |
 | `oracle-integration` | member | 27 |
 | `pattern-puzzle` | member | 15 |
 | `penalty-slashing` | member | 6 |
@@ -157,7 +157,7 @@ result whenever membership or test attributes change;
 | `reward-vesting` | member | 20 |
 | `rock-paper-scissors` | member | 14 |
 | `round-finalizer` | member | 6 |
-| `round-vouchers` | member | 3 |
+| `round-vouchers` | member | 5 |
 | `season-rewards-vault` | member | 12 |
 | `session-nonce-manager` | member | 14 |
 | `settlement-queue` | member | 18 |
@@ -167,7 +167,7 @@ result whenever membership or test attributes change;
 | `sponsor-pool` | member | 11 |
 | `sponsorship-ledger` | member | 11 |
 | `squad-match` | member | 6 |
-| `squad-rewards` | member | 4 |
+| `squad-rewards` | member | 6 |
 | `squad-roster` | member | 5 |
 | `staking` | member | 11 |
 | `staking-rewards` | member | 7 |

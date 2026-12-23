@@ -191,11 +191,42 @@ fn settle_claim_threshold_edge_defines_cooldown_subject_claims() {
     client.queue_claim(&admin, &2u64, &wallet, &100i128, &2_000u64);
 
     env.ledger().set_timestamp(1_999);
+    let cooling = client.cooldown_threshold_accessor(&wallet);
+    assert!(cooling.currently_blocked);
+    assert_eq!(cooling.next_available_at, 2_000);
+    assert!(matches!(
+        client.try_claim_settlement_readiness(&1u64),
+        Ok(Ok(()))
+    ));
+    assert_eq!(
+        client.try_claim_settlement_readiness(&2u64),
+        Err(Ok(Error::ClaimNotMatured))
+    );
+    assert_eq!(
+        client.try_claim_settlement_readiness(&99u64),
+        Err(Ok(Error::ClaimNotFound))
+    );
+
+    client.set_cooldown_policy(&admin, &wallet, &600u64, &100i128, &true);
+    assert_eq!(
+        client.try_claim_settlement_readiness(&1u64),
+        Err(Ok(Error::PolicyPaused))
+    );
+    assert_eq!(
+        client.try_settle_claim(&admin, &1u64),
+        Err(Ok(Error::PolicyPaused))
+    );
+    client.set_cooldown_policy(&admin, &wallet, &600u64, &100i128, &false);
+
     let early_high = client.try_settle_claim(&admin, &2u64);
     assert_eq!(early_high, Err(Ok(Error::ClaimNotMatured)));
 
     // Below-threshold claims are outside the cooldown window and settle early.
     client.settle_claim(&admin, &1u64);
+    assert_eq!(
+        client.try_claim_settlement_readiness(&1u64),
+        Err(Ok(Error::AlreadySettled))
+    );
     let snap = client.claim_pressure_snapshot(&wallet);
     assert_eq!(snap.settled_claims, 1);
     assert_eq!(snap.pending_claims, 1);
@@ -203,7 +234,27 @@ fn settle_claim_threshold_edge_defines_cooldown_subject_claims() {
     env.ledger().set_timestamp(2_000);
     let open = client.cooldown_threshold_accessor(&wallet);
     assert!(!open.currently_blocked);
+    let before_read = client.claim_pressure_snapshot(&wallet);
+    assert!(matches!(
+        client.try_claim_settlement_readiness(&2u64),
+        Ok(Ok(()))
+    ));
+    assert_eq!(client.claim_pressure_snapshot(&wallet), before_read);
+    env.ledger().set_timestamp(2_001);
+    assert!(
+        !client
+            .cooldown_threshold_accessor(&wallet)
+            .currently_blocked
+    );
+    assert!(matches!(
+        client.try_claim_settlement_readiness(&2u64),
+        Ok(Ok(()))
+    ));
     client.settle_claim(&admin, &2u64);
+    assert_eq!(
+        client.try_claim_settlement_readiness(&2u64),
+        Err(Ok(Error::AlreadySettled))
+    );
     let done = client.claim_pressure_snapshot(&wallet);
     assert_eq!(done.settled_claims, 2);
     assert_eq!(done.pending_claims, 0);
