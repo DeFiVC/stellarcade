@@ -5,10 +5,7 @@ class DeploymentService {
     this.networkProfile = networkProfile;
   }
 
-  /**
-   * Retrieves all verified contract addresses for the current active profile.
-   * Useful for API metadata endpoints broadcasting the deployed system state to clients.
-   */
+  
   getContractRegistry() {
     try {
       const deployMap = DeploymentUtil.loadDeploymentMap(this.networkProfile);
