@@ -117,7 +117,7 @@ result whenever membership or test attributes change;
 | `loot-rotation` | member | 9 |
 | `map-voting` | excluded | 8 |
 | `matchmaking-queue` | member | 13 |
-| `merch-redemption` | member | 5 |
+| `merch-redemption` | member | 10 |
 | `minesweeper-escrow` | member | 8 |
 | `mission-checkins` | member | 9 |
 | `mission-ledger` | excluded | 12 |
